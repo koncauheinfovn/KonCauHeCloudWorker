@@ -679,9 +679,10 @@ def main():
 
     # Build scene list (100% verbatim, 0 truncation)
     _pro_scenes = []
-    if isinstance(_draft_data, dict) and isinstance(_draft_data.get("stage_C_scenes"), list) and len(_draft_data.get("stage_C_scenes")) > 0:
-        _sc_raw = _draft_data["stage_C_scenes"]
-        _wi_tts = str(_draft_data.get("stage_B_work_intro_tts") or "").strip()
+    _d_st = (_draft_data.get("stages") if isinstance(_draft_data, dict) and isinstance(_draft_data.get("stages"), dict) else _draft_data) if isinstance(_draft_data, dict) else {}
+    if isinstance(_d_st, dict) and isinstance(_d_st.get("stage_C_scenes"), list) and len(_d_st.get("stage_C_scenes")) > 0:
+        _sc_raw = _d_st["stage_C_scenes"]
+        _wi_tts = str(_d_st.get("stage_B_work_intro_tts") or "").strip()
         if _wi_tts:
             _p0 = _sc_raw[0] if isinstance(_sc_raw[0], dict) else {}
             _pro_scenes.append({
@@ -701,7 +702,7 @@ def main():
                 "prompt_16x9": str(_sc.get("prompt_16x9") or _sc.get("image_prompt") or _base_p),
                 "prompt_9x16": str(_sc.get("prompt_9x16") or _sc.get("image_prompt") or _base_p),
             })
-        _nxt_tts = str(_draft_data.get("stage_C_next_episode_tts") or "").strip()
+        _nxt_tts = str(_d_st.get("stage_C_next_episode_tts") or "").strip()
         if _nxt_tts:
             _plast = _sc_raw[-1] if isinstance(_sc_raw[-1], dict) else {}
             _pro_scenes.append({
