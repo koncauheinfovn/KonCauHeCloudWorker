@@ -30,7 +30,10 @@ def push_notification(title: str, message: str, level: str = "info", out_paths=N
             print("Telegram notify err:", e)
 
     # Email SMTP (neu co secrets SMTP_USER, SMTP_PASS, NOTIFY_EMAIL)
-    s_user, s_pass, to_mail = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASS", ""), os.environ.get("NOTIFY_EMAIL", "")
+    # KCH_EMAIL_DISABLED_GUARD
+    s_user, s_pass, to_mail = "", "", ""
+    os.makedirs("logs", exist_ok=True)
+    open("logs/ubuntu_app_notifications.jsonl", "a", encoding="utf-8").write(json.dumps({"src": "koncauhe_notify", "email_suppressed": True}, ensure_ascii=False) + "\n")
     if s_user and s_pass and to_mail:
         try:
             msg = MIMEText(message, "plain", "utf-8")
