@@ -1,0 +1,53 @@
+name: "KONCAUHE Social Recall (Thu hồi MXH)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      item_id:
+        description: "Job / Item ID cần thu hồi"
+        required: false
+        default: ""
+      title:
+        description: "Tiêu đề nội dung cần thu hồi trên MXH"
+        required: true
+      reason:
+        description: "Lý do thu hồi / lỗi đã báo"
+        required: false
+        default: ""
+      channels:
+        description: "Danh sách kênh (phân tách bằng dấu phẩy)"
+        required: false
+        default: "yt_main,yt_shorts,fb_koncauhe,fb_dadong,blogspot_main"
+
+permissions:
+  contents: write
+
+jobs:
+  social-recall:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests google-api-python-client google-auth
+
+      - name: Execute Social Media Recall
+        env:
+          RECALL_ITEM_ID: ${{ github.event.inputs.item_id }}
+          RECALL_TITLE: ${{ github.event.inputs.title }}
+          RECALL_REASON: ${{ github.event.inputs.reason }}
+          RECALL_CHANNELS: ${{ github.event.inputs.channels }}
+          FB_PAGE_TOKEN_KONCAUHE: ${{ secrets.FB_PAGE_TOKEN_KONCAUHE || secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_TOKEN_DADONG: ${{ secrets.FB_PAGE_TOKEN_DADONG || secrets.FB_PAGE_2_ACCESS_TOKEN }}
+          FB_PAGE_ID_KONCAUHE: ${{ secrets.FB_PAGE_ID_KONCAUHE || secrets.FB_PAGE_ID }}
+          FB_PAGE_ID_DADONG: ${{ secrets.FB_PAGE_ID_DADONG || secrets.FB_PAGE_2_ID }}
+          YT_CLIENT_SECRETS: ${{ secrets.YT_CLIENT_SECRETS }}
+          YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON || secrets.YOUTUBE_TOKEN_JSON }}
+          YT_TOKEN_2_JSON: ${{ secrets.YT_TOKEN_2_JSON || secrets.YOUTUBE_TOKEN_2_JSON }}
+        run: python3 scripts/social_recall_dispatcher.py

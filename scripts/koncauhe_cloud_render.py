@@ -1,0 +1,724 @@
+try:
+    from scripts.gemini_ocr_checker import discover_live_gemini_models, proofread_ocr_with_gemini, extract_tts_and_display_from_draft
+except Exception:
+    from gemini_ocr_checker import discover_live_gemini_models, proofread_ocr_with_gemini, extract_tts_and_display_from_draft
+
+#!/usr/bin/env python3
+# KCH_TTS_BROKENPIPE_GUARD_V1
+try:
+    import _kch_tts_guard as _kch_tg; _kch_tg.install()
+except Exception:
+    try:
+        from scripts import _kch_tts_guard as _kch_tg; _kch_tg.install()
+    except Exception:
+        pass
+
+# === KCH_RESILIENT_UPLOAD_SHIM_V1_START ===
+def _kch_install_resilient_google_upload():
+    try:
+        import time, ssl
+        import googleapiclient.http as _ghttp
+        if getattr(_ghttp, "_kch_resilient_patched", False):
+            return
+        _orig_mfu_init = _ghttp.MediaFileUpload.__init__
+        def _patched_mfu_init(self, filename, mimetype=None, chunksize=8 * 1024 * 1024, resumable=True):
+            # Force 8MB resumable chunks for reliability on GitHub Actions
+            cs = chunksize if (isinstance(chunksize, int) and chunksize >= 256 * 1024) else (8 * 1024 * 1024)
+            cs = (cs // (256 * 1024)) * (256 * 1024)
+            return _orig_mfu_init(self, filename, mimetype=mimetype, chunksize=cs, resumable=True)
+        _ghttp.MediaFileUpload.__init__ = _patched_mfu_init
+
+        _orig_execute = _ghttp.HttpRequest.execute
+        _RETRY_EXCS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, ssl.SSLError, OSError)
+
+        def _clear_conns(req, http_arg):
+            for h in (http_arg, getattr(req, "http", None)):
+                if h is not None and hasattr(h, "connections") and isinstance(h.connections, dict):
+                    try:
+                        h.connections.clear()
+                    except Exception:
+                        pass
+
+        def _patched_execute(self, http=None, num_retries=0):
+            if getattr(self, "resumable", None) is not None:
+                resp = None
+                for attempt in range(1, 7):
+                    try:
+                        if attempt > 1:
+                            self.resumable_uri = None
+                            self.resumable_progress = 0
+                            _clear_conns(self, http)
+                        while resp is None:
+                            status, resp = self.next_chunk(http=http, num_retries=5)
+                            if status is not None:
+                                print(f"[DriveResumable] Upload {int(status.progress() * 100)}%", flush=True)
+                        return resp
+                    except _RETRY_EXCS as exc:
+                        print(f"[DriveResumable] Socket/SSL error (attempt {attempt}/6): {exc}", flush=True)
+                        if attempt >= 6:
+                            raise
+                        time.sleep(min(60, 5 * attempt))
+            else:
+                nr = max(int(num_retries or 0), 5)
+                for attempt in range(1, 6):
+                    try:
+                        return _orig_execute(self, http=http, num_retries=nr)
+                    except _RETRY_EXCS as exc:
+                        print(f"[GoogleAPI] Socket/SSL retry ({attempt}/5): {exc}", flush=True)
+                        if attempt >= 5:
+                            raise
+                        _clear_conns(self, http)
+                        time.sleep(min(30, 3 * attempt))
+
+        _ghttp.HttpRequest.execute = _patched_execute
+        _ghttp._kch_resilient_patched = True
+        print("[KCH] Resilient Drive Resumable Upload (8MB chunks + 6x retry) enabled.", flush=True)
+    except Exception as _e:
+        print(f"[KCH] Resilient upload shim skipped: {_e}", flush=True)
+
+_kch_install_resilient_google_upload()
+# === KCH_RESILIENT_UPLOAD_SHIM_V1_END ===
+
+"""KONCAUHE Cloud Render Engine — Chay 100% tren GitHub Actions (OCR 300 DPI -> TTS -> FFmpeg 16:9 & 9:16 -> Drive)."""
+import os, re, sys, json, tempfile, argparse, subprocess, asyncio
+try:
+    from khomain_tts_normalizer import apply_khomain_tts
+except ImportError:
+    from scripts.khomain_tts_normalizer import apply_khomain_tts
+from datetime import datetime, timezone
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from koncauhe_doc_hub_ocr import ocr_page, build_drive_service, download_drive_file
+
+FORBIDDEN_REPLACE = [
+    (r"\bdân tộc thiểu số\b", "người bản địa"),
+    (r"\bít người\b", "bản xứ"),
+    (r"\bngười dân tộc\b", "người bản địa"),
+    (r"\bđồng bào\b", "cộng đồng bản địa"),
+    (r"\bđộc giả\b", "khán thính giả"),
+]
+
+import sys as _kch_sys, os as _kch_os
+_kch_root = _kch_os.path.dirname(_kch_os.path.dirname(_kch_os.path.abspath(__file__)))
+if _kch_root not in _kch_sys.path:
+    _kch_sys.path.insert(0, _kch_root)
+from scripts.koho_tts_preprocessor import preprocess_koho_tts, ascii_slug as _kch_ascii_slug
+import sys as _wib_sys
+from pathlib import Path as _WibPath
+_WIB_ROOT = str(_WibPath(__file__).resolve().parent.parent)
+if _WIB_ROOT not in _wib_sys.path:
+    _wib_sys.path.insert(0, _WIB_ROOT)
+try:
+    import work_intro_builder as _wib
+except Exception:
+    _wib = None
+
+
+BRAND_FOLDER_ID = "1k05zcE6CNbTjCnyz7M0r46CATsxLRaIY"
+YT_FOLDER_ID = "1OFCV9HhT0osJFJ7Ea68oZcPwC2oyF6AB"
+FB_FOLDER_ID = "1ekmPG73rJq3xhx0zjEm29v8wsZnnW2fD"
+POSTS_FOLDER_ID = "1OiogHwNNiRQA12gTnoqEq9QmEJuqOtzT"
+
+
+import unicodedata as _kch_ud
+
+def _kch_ascii_slug(title: str, maxlen: int = 44) -> str:
+    s = (title or "KONCAUHE_Book").replace("Đ", "D").replace("đ", "d")
+    s = _kch_ud.normalize("NFD", s)
+    s = "".join(ch for ch in s if _kch_ud.category(ch) != "Mn")
+    s = re.sub(r"[^a-zA-Z0-9]+", "_", s).strip("_")
+    return s[:maxlen] or "active_book"
+
+def apply_koho_khomain_tts(text: str) -> str:
+    """Chuan hoa OCR, loc so trang PDF va chuyen phien am K'Ho chuan khomain/SIL cho TTS."""
+    s = text or ""
+    # 1. Loai bo so trang dung rieng o dau/cuoi dong hoac cuoi cau
+    s = re.sub(r"(?m)^\s*\d{1,4}\s*$", "", s)
+    s = re.sub(r"(?m)^\s*[\-–—]\s*\d{1,4}\s*[\-–—]\s*$", "", s)
+    s = re.sub(r"([a-zA-ZÀ-ỹ])\s+\d{1,3}\s*([\.\!\?])", r"\1\2", s)
+    # 2. Sua ky tu ngoac kep / OCR vo hay gap
+    s = s.replace("“", '"').replace("”", '"').replace("’", "'").replace("‘", "'")
+    s = re.sub(r"\bPhần\s+I\b", "Phần Một", s)
+    s = re.sub(r"\bPhần\s+II\b", "Phần Hai", s)
+    s = re.sub(r"\bPhần\s+III\b", "Phần Ba", s)
+    # 3. Tu dien phien am khomain/SIL uu tien cao (tu dai truoc, tu ngan sau)
+    exact_map = [
+        (r"koncauhe\.info\.vn", "Con Chau He, chấm in phô, chấm vê en"),
+        (r"Kòn\s+Cau\s+He", "Còn Chau He"),
+        (r"Kòn\s+Cau", "Còn Chau"),
+        (r"Kon\s+Cau", "Còn Chau"),
+        (r"K['’]\s*Kồng\s+Dam\s+Jăk", "Cơ Cồng Đam Giắc"),
+        (r"K['’]\s*Kồng", "Cơ Cồng"),
+        (r"K['’]\s*Sồng", "Cơ Sồng"),
+        (r"K['’]\s*Ho\b", "Cơ Ho"),
+        (r"K['’]\s*Minh\b", "Cơ Minh"),
+        (r"Dăm\s+Bò", "Đăm Vò"),
+        (r"Dam\s+Bò", "Đăm Vò"),
+        (r"Dam\s+Jăk", "Đam Giắc"),
+        (r"Git\s+kah\s+tơngai,\s*git\s+kis\s+sơnrài", "Ghit ca tơ ngai, ghit kis sơn rài"),
+        (r"\bEmmanuel\b", "Em-ma-nu-en"),
+        (r"\bKitô\b", "Ki-tô"),
+        (r"\bGiêsu\b", "Giê-su"),
+    ]
+    for pat, rep in exact_map:
+        s = re.sub(pat, rep, s, flags=re.IGNORECASE)
+    # 4. Tien to K' truoc ten rieng K'Ho bat ky -> Co ...
+    s = re.sub(r"\bK['’]\s*([A-ZÀ-Ỹ])", r"Cơ \1", s)
+    # 5. Ky tu dac biet K'Ho SIL con sot -> am doc chuan khomain
+    s = s.replace("Ƀ", "B").replace("ƀ", "b").replace("Ñ", "Nh").replace("ñ", "nh")
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+from pathlib import Path
+# === KCH_STUDIO_GEMINI_TTS_ORUS ===
+def _kch_clean_text_for_tts(text: str) -> str:
+    import re as _re
+    t = str(text or "")
+    t = _re.sub(r"koncauhe\.info\.vn", "con chau he chấm info chấm vn", t, flags=_re.I)
+    t = _re.sub(r"https?://\S+", "", t)
+    t = _re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", t)
+    t = _re.sub(r"[ \t]+", " ", t)
+    t = _re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+
+def _kch_split_tts_chunks(text: str, max_chars: int = 1100):
+    import re as _re
+    paras = [p.strip() for p in _re.split(r"\n+", text) if p.strip()]
+    chunks, cur = [], ""
+    for p in paras:
+        if len(cur) + len(p) + 1 <= max_chars:
+            cur = (cur + "\n" + p).strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            if len(p) <= max_chars:
+                cur = p
+            else:
+                # Cắt theo câu nếu đoạn quá dài
+                sents = _re.split(r"(?<=[.!?…])\s+", p)
+                cur = ""
+                for s in sents:
+                    if len(cur) + len(s) + 1 <= max_chars:
+                        cur = (cur + " " + s).strip()
+                    else:
+                        if cur:
+                            chunks.append(cur)
+                        cur = s[:max_chars]
+    if cur:
+        chunks.append(cur)
+    return chunks or [text[:max_chars]]
+
+
+def _kch_gemini_tts_to_wav(text: str, out_wav: Path, voice_name: str = "Orus") -> bool:
+    import base64, json, os, urllib.request, wave, subprocess as _sp
+    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if not api_key:
+        return False
+    chunks = _kch_split_tts_chunks(_kch_clean_text_for_tts(text), max_chars=1100)
+    pcm_all = bytearray()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    for idx, ch in enumerate(chunks, 1):
+        payload = {
+            "contents": [{
+                "parts": [{
+                    "text": (
+                        "Hãy đọc truyền cảm, rõ ràng, chuẩn giọng miền Bắc Việt Nam, "
+                        "nhịp điệu ấm áp tự nhiên như phát thanh viên sách nói chuyên nghiệp:\n\n" + ch
+                    )
+                }]
+            }],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": voice_name}
+                    }
+                },
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        ok_chunk = False
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                for pt in parts:
+                    inl = pt.get("inlineData") or {}
+                    if inl.get("data"):
+                        pcm_all.extend(base64.b64decode(inl["data"]))
+                        ok_chunk = True
+                        break
+                if ok_chunk:
+                    break
+            except Exception as e:
+                print(f"  [Gemini TTS chunk {idx}/{len(chunks)} try {attempt+1} WARN] {e}")
+        if not ok_chunk:
+            return False
+
+    if len(pcm_all) < 4000:
+        return False
+    raw_wav = out_wav.with_suffix(".gemini_24k.wav")
+    with wave.open(str(raw_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(bytes(pcm_all))
+    # Chuyển sang đúng định dạng đích (mp3/wav 48kHz stereo 192k)
+    cmd = ["ffmpeg", "-y", "-i", str(raw_wav), "-ar", "48000", "-ac", "2", "-b:a", "192k", str(out_wav)]
+    r = _sp.run(cmd, capture_output=True, text=True)
+    try:
+        raw_wav.unlink(missing_ok=True)
+    except Exception:
+        pass
+    if r.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 2048:
+        print(f"  [TTS ENGINE: Gemini 2.5 Flash TTS ({voice_name}) OK] chunks={len(chunks)} size={out_wav.stat().st_size}")
+        return True
+    return False
+
+
+def sanitize_text(txt: str) -> str:
+    s = txt or ""
+    for pat, rep in FORBIDDEN_REPLACE:
+        s = re.sub(pat, rep, s, flags=re.IGNORECASE)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+async def synth_tts(text: str, out_mp3: str):
+    text = apply_khomain_tts(text)  # KHOMAIN_MANDATORY_LOCK
+    import edge_tts
+    text = _kch_clean_text_for_tts(text)
+    if _kch_gemini_tts_to_wav(text, Path(out_mp3) if "out_mp3" in locals() else Path(out_path), voice_name="Orus"):
+        return
+    print("  [TTS FALLBACK: edge-tts chunked + retry vi-VN-NamMinhNeural +0%]")
+    import asyncio as _aio, subprocess as _sp, tempfile as _tf, os as _os
+    words, chunks, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > 900 and cur:
+            chunks.append(cur.strip()); cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    if cur:
+        chunks.append(cur.strip())
+    with _tf.TemporaryDirectory() as _td:
+        parts = []
+        for idx, ch in enumerate(chunks):
+            part = _os.path.join(_td, f"p{idx:03d}.mp3")
+            ok = False
+            last_e = None
+            for att in range(1, 3):
+                try:
+                    voice = "vi-VN-NamMinhNeural" if att == 1 else "vi-VN-HoaiMyNeural"
+                    comm = edge_tts.Communicate(ch, voice=voice, rate="+0%")
+                    await comm.save(part)
+                    if _os.path.exists(part) and _os.path.getsize(part) > 512:
+                        ok = True; break
+                except Exception as _e:
+                    last_e = _e
+                    print(f"    [edge-tts chunk {idx+1}/{len(chunks)} att {att}/2 err]: {_e}")
+                    await _aio.sleep(1)
+            if not ok:
+                print(f"    [TTS TIER 3: gTTS fallback chunk {idx+1}/{len(chunks)}]")
+                try:
+                    from gtts import gTTS
+                except ImportError:
+                    import sys as _sys
+                    _sp.run([_sys.executable, "-m", "pip", "install", "-q", "gTTS"], check=True)
+                    from gtts import gTTS
+                gTTS(text=ch, lang="vi").save(part)
+                if not (_os.path.exists(part) and _os.path.getsize(part) > 512):
+                    raise RuntimeError(f"edge-tts & gTTS failed chunk {idx+1}/{len(chunks)}: {last_e}")
+            parts.append(part)
+        lst = _os.path.join(_td, "list.txt")
+        with open(lst, "w", encoding="utf-8") as _lf:
+            for _p in parts:
+                _lf.write(f"file '{_p}'\n")
+        _sp.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out_mp3], check=True)
+    print(f"  [TTS FALLBACK OK] chunks={len(chunks)} size={_os.path.getsize(out_mp3)}")
+
+def upload_to_drive(drive, local_path: str, parent_id: str, mime_type: str) -> str:
+    import time
+    from googleapiclient.http import MediaFileUpload
+    size_mb = os.path.getsize(local_path) / (1024 * 1024)
+    meta = {"name": os.path.basename(local_path), "parents": [parent_id]}
+    last_err = None
+    for attempt in range(1, 7):
+        try:
+            media = MediaFileUpload(local_path, mimetype=mime_type, chunksize=8 * 1024 * 1024, resumable=True)
+            req = drive.files().create(body=meta, media_body=media, fields="id")
+            resp = None
+            while resp is None:
+                status, resp = req.next_chunk(num_retries=5)
+                if status:
+                    print(f"    [Drive upload {os.path.basename(local_path)}] {int(status.progress() * 100)}% ({size_mb:.1f} MB)")
+            print(f"    [Drive upload OK] {os.path.basename(local_path)} id={resp['id']}")
+            return resp["id"]
+        except Exception as e:
+            last_err = e
+            wait = min(30, 5 * attempt)
+            print(f"    [Drive upload WARN att {attempt}/6] {type(e).__name__}: {e} -> retry in {wait}s")
+            time.sleep(wait)
+    raise RuntimeError(f"Drive upload failed after 6 attempts for {local_path}: {last_err}")
+
+def download_brand_assets(drive, dest_dir: str) -> dict:
+    from googleapiclient.http import MediaIoBaseDownload
+    os.makedirs(dest_dir, exist_ok=True)
+    res = drive.files().list(q=f"'{BRAND_FOLDER_ID}' in parents and trashed=false", fields="files(id,name)").execute()
+    paths = {}
+    for item in res.get("files", []):
+        p = os.path.join(dest_dir, item["name"])
+        req = drive.files().get_media(fileId=item["id"])
+        with open(p, "wb") as fh:
+            dl = MediaIoBaseDownload(fh, req, chunksize=8 * 1024 * 1024)
+            done = False
+            while not done:
+                _, done = dl.next_chunk(num_retries=5)
+        paths[item["name"]] = p
+    return paths
+
+def build_video(audio_mp3: str, title_text: str, out_mp4: str, size: str, intro: str = "", outro: str = "", bgm: str = "", logo: str = "", gong: str = ""):
+    w, h = size.split("x")
+    body_mp4 = out_mp4.replace(".mp4", "_body.mp4")
+    # Render theo dung bo tai nguyen 00_Brand_Assets da luu trong Google Drive (Logo tron + Cong chieng + Nhac nen Binh Ca)
+    inputs = ["-f", "lavfi", "-i", f"color=c=#14110f:s={w}x{h}:r=30", "-i", audio_mp3]
+    v_map, a_map, f_parts = "0:v", "1:a", []
+    idx = 2
+    if logo and os.path.exists(logo):
+        inputs += ["-i", logo]
+        f_parts.append(f"[{idx}:v]scale=130:-1[lg];[0:v][lg]overlay=W-w-40:40[vout]")
+        v_map = "[vout]"
+        idx += 1
+    if bgm and os.path.exists(bgm):
+        inputs += ["-stream_loop", "-1", "-i", bgm]
+        if gong and os.path.exists(gong):
+            inputs += ["-i", gong]
+            f_parts.append(f"[1:a]highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=15:release=180,volume=1.35[v];[{idx}:a]volume=0.08[b];[{idx+1}:a]volume=0.22[g];[v][b][g]amix=inputs=3:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+        else:
+            f_parts.append(f"[1:a]highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=15:release=180,volume=1.35[v];[{idx}:a]volume=0.08[b];[v][b]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+        a_map = "[aout]"
+    cmd = ["ffmpeg", "-y"] + inputs
+    if f_parts:
+        cmd += ["-filter_complex", ";".join(f_parts)]
+    cmd += ["-map", v_map, "-map", a_map, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-b:a", "192k", "-shortest", body_mp4]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+    parts = [p for p in [intro, body_mp4, outro] if p and os.path.exists(p)]
+    if len(parts) == 1:
+        os.replace(body_mp4, out_mp4)
+        return
+    # Chuan hoa cung thong so 30fps / 48kHz truoc khi ghep Intro + Body + Outro
+    norm_parts = []
+    for idx, p in enumerate(parts):
+        np = out_mp4.replace(".mp4", f"_p{idx}.ts")
+        subprocess.run([
+            "ffmpeg", "-y", "-i", p,
+            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+            "-f", "mpegts", np
+        ], check=True, capture_output=True)
+        norm_parts.append(np)
+    concat_str = "concat:" + "|".join(norm_parts)
+    subprocess.run(["ffmpeg", "-y", "-fflags", "+genpts", "-i", concat_str, "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0", "-crf", "21", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out_mp4], check=True, capture_output=True)
+
+def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
+    """Uu tien doc ban thao da do Gemini Pro soan & kiem dinh san tren Google Drive (RENDER_NOW_KY{ky:02d}*.json)."""
+    try:
+        from googleapiclient.http import MediaIoBaseDownload
+        prefix = f"RENDER_NOW_KY{target_ky:02d}"
+        q = f"name contains '{prefix}' and trashed=false"
+        res = drive.files().list(
+            q=q,
+            pageSize=20,
+            orderBy="modifiedTime desc",
+            fields="files(id,name,mimeType,modifiedTime)",
+        ).execute()
+        files = res.get("files", []) or []
+        pat = re.compile(rf"^RENDER_NOW_KY{target_ky:02d}.*\.json$", re.IGNORECASE)
+        matched = next((f for f in files if pat.match(str(f.get("name") or ""))), None)
+        if not matched:
+            print(f"[DRAFT CHECK] Khong tim thay tep {prefix}*.json tren Drive; chuyen sang nhanh OCR PDF.")
+            return None, None, None
+        fname = str(matched["name"])
+        local_json = os.path.join(work_dir, fname)
+        req = drive.files().get_media(fileId=matched["id"])
+        with open(local_json, "wb") as fh:
+            dl = MediaIoBaseDownload(fh, req, chunksize=8 * 1024 * 1024)
+            done = False
+            while not done:
+                _, done = dl.next_chunk(num_retries=5)
+        with open(local_json, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        intro_tts = str(data.get("stage_B_work_intro_tts") or "").strip()
+        scenes = data.get("stage_C_scenes") or []
+        scene_tts = [str(sc.get("tts_text") or "").strip() for sc in scenes if isinstance(sc, dict) and str(sc.get("tts_text") or "").strip()]
+        next_ep_tts = str(data.get("stage_C_next_episode_tts") or "").strip()
+        parts = [p for p in [intro_tts] + scene_tts + [next_ep_tts] if p]
+        if not parts:
+            _ntts, _ndisp = extract_tts_and_display_from_draft(data)
+            if _ntts and len(_ntts) >= 80:
+                print(f"[DRAFT CHECK] Doc thanh cong ban thao Gemini Pro (nested scenes): {fname} ({len(_ntts)} chars)", flush=True)
+                return _ntts, fname, data
+            print(f"[DRAFT CHECK] Tep {fname} khong co noi dung TTS hop le; chuyen sang nhanh OCR PDF.")
+            return None, None, None
+        sep = chr(10) + chr(10)
+        return sep.join(parts), fname, data
+    except Exception as exc:
+        print(f"[DRAFT CHECK WARN] Loi khi tim/doc ban thao Gemini Pro tren Drive: {type(exc).__name__}: {exc}")
+        return None, None, None
+
+
+def _ocr_page_with_gemini_fallback(pdf_path: str, pno: int):
+    """Nhanh du phong OCR: uu tien gemini-2.5-pro -> gemini-2.5-flash (thay gemini-2.0-flash HTTP_404) truoc khi roi ve tesseract."""
+    import base64, urllib.request
+    os.environ["GEMINI_OCR_MODEL"] = "gemini-2.5-pro"
+    os.environ["GEMINI_OCR_FALLBACK_MODEL"] = "gemini-2.5-flash"
+    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    img_bytes = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="kch_ocr_") as td:
+            out_prefix = os.path.join(td, "page")
+            r = subprocess.run(["pdftoppm", "-png", "-r", "250", "-f", str(pno), "-l", str(pno), pdf_path, out_prefix], capture_output=True)
+            if r.returncode == 0:
+                pngs = sorted([f for f in os.listdir(td) if f.endswith(".png")])
+                if pngs:
+                    with open(os.path.join(td, pngs[0]), "rb") as fh:
+                        img_bytes = fh.read()
+    except Exception:
+        img_bytes = None
+    if img_bytes is None:
+        try:
+            import fitz
+            doc = fitz.open(pdf_path)
+            pix = doc[pno - 1].get_pixmap(dpi=250)
+            img_bytes = pix.tobytes("png")
+            doc.close()
+        except Exception:
+            img_bytes = None
+    if api_key and img_bytes:
+        b64_img = base64.b64encode(img_bytes).decode("ascii")
+        prompt = "Chép nguyên văn toàn bộ chữ tiếng Việt và tiếng K'Ho trong trang sách này, giữ đúng dấu và thứ tự đoạn, không bình luận thêm, bỏ số trang đơn lẻ."
+        for model_name in discover_live_gemini_models()[:5]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            payload = {"contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/png", "data": b64_img}}]}]}
+            try:
+                req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+                cands = resp_data.get("candidates") or []
+                parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+                text_out = "".join(str(pt.get("text") or "") for pt in parts).strip()
+                if text_out:
+                    return text_out, model_name
+            except Exception as exc:
+                print(f"  [OCR {model_name} WARN p{pno}] {type(exc).__name__}: {exc}")
+    _ocr_out = ocr_page(pdf_path, pno)
+    if isinstance(_ocr_out, str) and len(_ocr_out.strip()) > 30:
+        _ocr_out, _ocr_meta = proofread_ocr_with_gemini(_ocr_out)
+        print(f"[GEMINI-OCR-AUDIT] {_ocr_meta}", flush=True)
+    return _ocr_out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--book-id", default="")
+    ap.add_argument("--ky", type=int, default=0, help="0 = tu dong lay Ky tiep theo trong data/progress.json")
+    ap.add_argument("--max-pages", type=int, default=40, help="Doc tron de muc (khong rut ngan)")
+    ap.add_argument("--aspect", choices=["both", "16:9", "9:16"], default="both", help="Ti le khung hinh: both, 16:9, 9:16"); args = ap.parse_args()
+
+    prog_path = "data/progress.json"
+    os.makedirs(os.path.dirname(prog_path), exist_ok=True)
+    prog = json.load(open(prog_path, encoding="utf-8")) if os.path.exists(prog_path) else {"last_completed_ky": 0, "failed_queue": []}
+
+    # Dong bo GOOGLE_DRIVE_TOKEN_JSON tu bat ky secret Drive nao co san
+    if not os.environ.get("GOOGLE_DRIVE_TOKEN_JSON"):
+        for _ek in ("GDRIVE_TOKEN_JSON", "GOOGLE_TOKEN_JSON", "DRIVE_TOKEN_JSON", "TOKEN_DRIVE_JSON", "GDRIVE_CREDENTIALS_JSON"):
+            if os.environ.get(_ek):
+                os.environ["GOOGLE_DRIVE_TOKEN_JSON"] = os.environ[_ek]
+                break
+
+    book = None
+    reg_path = "data/books/registry.json"
+    if os.path.exists(reg_path):
+        try:
+            reg = json.load(open(reg_path, encoding="utf-8"))
+            books_list = reg.get("books") or []
+            if books_list:
+                book_meta = next((b for b in books_list if b.get("book_id") == args.book_id), books_list[0])
+                jp = str(book_meta.get("json_path") or "").strip()
+                if jp and os.path.exists(jp):
+                    book = json.load(open(jp, encoding="utf-8"))
+        except Exception:
+            book = None
+
+    # Fallback dong sang active_book_state.json (nguon sach & muc luc OCR that tu he thong)
+    if book is None:
+        abs_path = "data/books/active_book_state.json" if os.path.exists("data/books/active_book_state.json") else "active_book_state.json"
+        if not os.path.exists(abs_path):
+            print("Khong tim thay active_book_state.json hoac registry json_path hop le!")
+            sys.exit(1)
+        ab = json.load(open(abs_path, encoding="utf-8"))
+        drive_id = str(ab.get("active_book_drive_id") or "").strip()
+        if not drive_id:
+            m_id = re.search(r"/d/([a-zA-Z0-9_-]{15,})", str(ab.get("active_book_url") or ""))
+            drive_id = m_id.group(1) if m_id else ""
+        raw_toc = ab.get("toc_entries") or ab.get("episodes") or ab.get("toc") or ab.get("chapters") or []
+        clean_chs = ab.get("all_chapters") or []
+        norm_toc = []
+        for idx_i, item in enumerate(raw_toc):
+            if not isinstance(item, dict):
+                continue
+            p_start = int(item.get("page_start") or item.get("pdf_page") or (idx_i + 1))
+            if item.get("page_end"):
+                p_end = max(p_start, int(item.get("page_end")))
+            elif idx_i + 1 < len(raw_toc) and isinstance(raw_toc[idx_i + 1], dict):
+                next_p = int(raw_toc[idx_i + 1].get("page_start") or raw_toc[idx_i + 1].get("pdf_page") or (p_start + 3))
+                p_end = max(p_start, next_p - 1)
+            else:
+                p_end = p_start + 5
+            raw_name = str(item.get("name") or item.get("title") or f"Muc {idx_i + 1}").strip()
+            if idx_i < len(clean_chs) and isinstance(clean_chs[idx_i], str):
+                clean_name = re.sub(r"^Kỳ\s*\d+\s*[:\-–—]\s*", "", clean_chs[idx_i]).strip()
+                if clean_name:
+                    raw_name = clean_name
+            norm_toc.append({
+                "ky_number": idx_i + 1,
+                "name": raw_name,
+                "page_start": p_start,
+                "page_end": p_end,
+                "is_group": False,
+            })
+        book_title = str(ab.get("active_book_title") or ab.get("active_book_name") or ab.get("book_title") or "KONCAUHE Book").strip()
+        book_slug = _kch_ascii_slug(book_title, 44)
+        book = {
+            "book_id": book_slug,
+            "book_title": book_title,
+            "include_author_intro": bool(ab.get("include_author_intro") is True),
+            "author": (str(ab.get("author") or "").strip() if (ab.get("include_author_intro") is True) else ""),
+            "drive_file_id": drive_id,
+            "toc_entries": norm_toc,
+        }
+        print(f"Loaded dynamic active book: {book_title} (drive_id={drive_id}, entries={len(norm_toc)})")
+
+    # Uu tien ky loi trong hang doi truoc khi sang ky moi
+    if args.ky > 0:
+        target_ky = args.ky
+    elif prog.get("failed_queue"):
+        target_ky = int(prog["failed_queue"][0])
+    else:
+        target_ky = int(prog.get("last_completed_ky", 0)) + 1
+
+    entry = next((e for e in book["toc_entries"] if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky), None)
+    if not entry:
+        print(f"Khong tim thay Ky {target_ky} trong {book['book_title']}")
+        sys.exit(1)
+
+    work = tempfile.mkdtemp(prefix=f"kch_ky{target_ky}_")
+    drive = build_drive_service()
+    assets = download_brand_assets(drive, os.path.join(work, "assets"))
+    _draft_text, _draft_name, _draft_data = _load_gemini_pro_draft_from_drive(drive, target_ky, work)
+    if _draft_text:
+        print(f"[DRAFT PRIORITY] Using Gemini Pro verified draft from Drive: {_draft_name} ({len(_draft_text)} chars) — skipping PDF OCR / Tesseract.")
+        _ep_tag = f"Kỳ {target_ky}"
+        full_script = sanitize_text(_draft_text)
+    else:
+        pdf_path = os.path.join(work, "source.pdf")
+        download_drive_file(book["drive_file_id"], pdf_path)
+        # [KCH_OCR_FALLBACK_BLOCK]
+
+        p_start = int(entry["page_start"])
+        p_end = min(int(entry["page_end"]), p_start + args.max_pages - 1)
+        ocr_chunks = []
+        for pno in range(p_start, p_end + 1):
+            txt, eng = _ocr_page_with_gemini_fallback(pdf_path, pno)
+            ocr_chunks.append(txt)
+            print(f"OCR page {pno} ({eng}): {len(txt)} chars")
+
+        body_text = sanitize_text("\n\n".join(ocr_chunks))
+        _wi = _wib.build_work_intro_script(
+            book.get("book_title", ""),
+            episode_num=target_ky,
+            work_intro=book.get("work_intro") if isinstance(book.get("work_intro"), dict) else None,
+            include_author_intro=bool(book.get("include_author_intro") is True),
+            author_name=str(book.get("author") or ""),
+            purpose_code=str(book.get("purpose_code") or os.environ.get("KCH_PURPOSE_CODE", "") or "ST"),
+        ) if _wib else {"episode_tag": f"Kỳ {target_ky}", "tts_intro_text": f"Kính mời quý khán thính giả lắng nghe Kỳ {target_ky}: {book.get('book_title', '')}"}
+        _ep_tag = _wi["episode_tag"]
+        _wi_line = _wi["tts_intro_text"]
+        _ep_name = str(entry.get("name") or "").strip()
+        _ep_suffix = (f" — {_ep_name}" if (_ep_name and _ep_name.lower() not in _wi_line.lower()) else "")
+        intro_script = f"Kính chào quý khán thính giả của Kòn Cau He chấm in pho chấm vê en. {_wi_line}{_ep_suffix}."
+        _std_outro_fixed = "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm — Xin Đấng Emmanuel luôn ở cùng quý khán thính giả."
+        _raw_outro = str(_wi.get("tts_outro_text") or "").strip()
+        outro_script = f"Quý khán thính giả vừa lắng nghe {_ep_tag}: {entry['name']}. {_std_outro_fixed}" if not _raw_outro else (_raw_outro if "Git kah tơngai" in _raw_outro else f"{_raw_outro} {_std_outro_fixed}")
+        full_script = f"{intro_script}\n\n{body_text}\n\n{outro_script}"
+
+    audio_mp3 = os.path.join(work, f"Ky{target_ky:02d}.mp3")
+    if "enforce_kho_sil_render_gate" in globals():
+        enforce_kho_sil_render_gate(full_script, doc_state=str(book.get("doc_state") or "TEXT_APPROVED"))
+    full_script_tts = preprocess_koho_tts(full_script)
+    asyncio.run(synth_tts(full_script_tts, audio_mp3))
+
+    base_name = f"{target_ky:02d}_KONCAUHE_{book['book_id']}_Ky{target_ky:02d}"
+    mp4_16x9 = os.path.join(work, f"{base_name}_16x9.mp4")
+    mp4_9x16 = os.path.join(work, f"{base_name}_9x16.mp4")
+    bgm = assets.get("KONCAUHE_BGM_BINHCA_TAYNGUYEN_48k.m4a", "")
+    logo = assets.get("koncauhe_logo.png", "")
+    gong = assets.get("KONCAUHE_GONG_3S_48k.m4a", "")
+
+    _fn_16x9 = lambda: build_video(audio_mp3, entry["name"], mp4_16x9, "1920x1080",
+                intro=assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
+                outro=assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""), bgm=bgm, logo=logo, gong=gong)
+    _fn_9x16 = lambda: build_video(audio_mp3, entry["name"], mp4_9x16, "1080x1920",
+                intro=assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
+                outro=assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""), bgm=bgm, logo=logo, gong=gong)
+
+    from concurrent.futures import ThreadPoolExecutor as _TPE; _jobs = ([_fn_16x9] if args.aspect in ("both", "16:9") else []) + ([_fn_9x16] if args.aspect in ("both", "9:16") else []); _ex = _TPE(max_workers=2); [_f.result() for _f in [_ex.submit(_j) for _j in _jobs]]; _ex.shutdown(wait=True); post_txt = os.path.join(work, f"{base_name}_POST.txt")
+    post_title = f"{target_ky:02d}. {book['book_title']} — {_ep_tag}: {entry['name']} 🌿✨"
+    with open(post_txt, "w", encoding="utf-8") as f:
+        _auth = f" ({book['author']})" if (book.get("include_author_intro") is True and book.get("author") and "Nhận diện tự động" not in str(book.get("author"))) else ""
+        _raw_post = f"{post_title}\n\nKính mời quý khán thính giả cùng lắng nghe {_ep_tag}: {entry['name']} trích từ tác phẩm {book['book_title']}{_auth}.\n\n#KONCAUHE #VanHoaKHo #VanHoaTayNguyen #AudioStory\n"
+        try:
+            from scripts.post_format_enforcer import enforce_post_format as _epf
+            _raw_post = _epf(_raw_post, ky_num=target_ky, book_title=book.get("book_title", ""), chapter_title=entry.get("name", ""))
+        except Exception:
+            pass
+        f.write(_raw_post)
+
+    id_16 = upload_to_drive(drive, mp4_16x9, YT_FOLDER_ID, "video/mp4") if args.aspect in ("both", "16:9") else ""
+    id_9 = upload_to_drive(drive, mp4_9x16, FB_FOLDER_ID, "video/mp4") if args.aspect in ("both", "9:16") else ""
+    id_post = upload_to_drive(drive, post_txt, POSTS_FOLDER_ID, "text/plain")
+
+    if target_ky in prog.get("failed_queue", []):
+        prog["failed_queue"].remove(target_ky)
+    prog.update({
+        "active": False, "status": "COMPLETED", "book_id": book["book_id"], "book_title": book["book_title"],
+        "last_completed_ky": max(int(prog.get("last_completed_ky", 0)), target_ky),
+        "last_title": entry["name"], "last_drive_16x9": id_16, "last_drive_9x16": id_9, "last_drive_post": id_post,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    })
+    with open(prog_path, "w", encoding="utf-8") as f:
+        json.dump(prog, f, ensure_ascii=False, indent=2)
+    print(f"DONE Ky {target_ky}: 16x9={id_16} | 9x16={id_9} | post={id_post}")
+
+if __name__ == "__main__":
+    main()
+
+
+# === KONCAUHE OCR K'HO SIL v5 RENDER GATE ===
+try:
+    from text_audio_guard import audit_before_tts as _kch_audit_before_tts
+except Exception:
+    _kch_audit_before_tts = None
+
+def enforce_kho_sil_render_gate(text: str, doc_state: str = "TEXT_APPROVED") -> dict:
+    if _kch_audit_before_tts is None:
+        return {"ok": False, "state": "NEEDS_HUMAN_REVIEW", "reason": "Missing text_audio_guard"}
+    res = _kch_audit_before_tts(text, doc_state=doc_state, require_approved=True)
+    if not res.get("ok"):
+        raise RuntimeError(res.get("reason", "BLOCKED_BY_KHO_SIL_GATE"))
+    return res

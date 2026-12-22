@@ -1,0 +1,124 @@
+name: KONCAUHE Source Catalog Scanner (Dynamic 0% Hardcode)
+
+on:
+  workflow_dispatch:
+# [TEMP_DISABLED_PUBLIC_TEST]   schedule:
+# [TEMP_DISABLED_PUBLIC_TEST]     - cron: '*/15 * * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  scan-source-catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout KonCauHeAuto
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cài đặt PyMuPDF cho bộ tách Mục lớn / Mục nhỏ
+        run: python3 -m pip install --quiet pymupdf || true
+
+      - name: Quét động kho nguồn (Drive / Kho tệp) không hardcode
+        env:
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          KONCAUHE_SOURCE_FOLDER_IDS: ${{ secrets.KONCAUHE_SOURCE_FOLDER_IDS }}
+        run: |
+          python3 - << 'PY'
+          import json, os, urllib.request, urllib.parse
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          out = {
+            "scanned_at": datetime.now(timezone.utc).isoformat(),
+            "mode": "dynamic_scan_0_hardcode",
+            "sources": [],
+            "books_count": 0,
+            "books": []
+          }
+
+          # 1. Quét động kho tài liệu trong repo nếu có thư mục nguồn
+          for folder in ["books", "sources", "data/books"]:
+            p = Path(folder)
+            if p.exists() and p.is_dir():
+              found = sorted([f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in {".pdf", ".docx", ".txt", ".md"}])
+              if found:
+                out["sources"].append({"type": "repo_dir", "path": folder, "count": len(found)})
+                try:
+                  import sys as _sys
+                  _sys.path.insert(0, "scripts")
+                  from smart_toc_extractor import extract_smart_toc
+                except Exception:
+                  extract_smart_toc = None
+                for f in found:
+                  entry = {
+                    "title": f.stem,
+                    "filename": f.name,
+                    "path": str(f),
+                    "ext": f.suffix.lstrip(".").upper(),
+                    "size_bytes": f.stat().st_size,
+                    "source": "github_repo"
+                  }
+                  if f.suffix.lower() == ".pdf" and extract_smart_toc:
+                    try:
+                      toc_info = extract_smart_toc(str(f))
+                      entry["toc_method"] = toc_info.get("method", "")
+                      entry["major_count"] = toc_info.get("major_count", 0)
+                      entry["minor_count"] = toc_info.get("minor_count", 0)
+                      entry["filtered_noise"] = toc_info.get("filtered_noise", 0)
+                      entry["toc_entries"] = toc_info.get("toc_entries", [])
+                    except Exception as _e:
+                      entry["toc_error"] = str(_e)
+                  out["books"].append(entry)
+
+          # 2. Quét động thư mục nguồn Google Drive nếu đã cấu hình secrets
+          tok_raw = os.environ.get("GOOGLE_DRIVE_TOKEN_JSON", "").strip()
+          folder_ids = [x.strip() for x in os.environ.get("KONCAUHE_SOURCE_FOLDER_IDS", "").split(",") if x.strip()]
+          if tok_raw and folder_ids:
+            try:
+              tok = json.loads(tok_raw)
+              data = urllib.parse.urlencode({
+                "client_id": tok["client_id"],
+                "client_secret": tok["client_secret"],
+                "refresh_token": tok["refresh_token"],
+                "grant_type": "refresh_token"
+              }).encode()
+              req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data, method="POST")
+              with urllib.request.urlopen(req, timeout=20) as r:
+                access_token = json.loads(r.read().decode())["access_token"]
+              for fid in folder_ids:
+                q = urllib.parse.quote(f"'{fid}' in parents and trashed = false")
+                url = f"https://www.googleapis.com/drive/v3/files?q={q}&pageSize=200&fields=files(id,name,mimeType,size,modifiedTime)"
+                req2 = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}"})
+                with urllib.request.urlopen(req2, timeout=20) as r2:
+                  files = json.loads(r2.read().decode()).get("files", [])
+                out["sources"].append({"type": "google_drive", "folder_id": fid, "count": len(files)})
+                for f in files:
+                  out["books"].append({
+                    "title": Path(f["name"]).stem,
+                    "filename": f["name"],
+                    "drive_id": f["id"],
+                    "mime_type": f.get("mimeType", ""),
+                    "size_bytes": int(f.get("size", 0) or 0),
+                    "modified_time": f.get("modifiedTime", ""),
+                    "source": "google_drive"
+                  })
+            except Exception as e:
+              out["drive_scan_note"] = str(e)
+
+          out["books_count"] = len(out["books"])
+          Path("data").mkdir(parents=True, exist_ok=True)
+          Path("data/source_catalog_scan.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(f"SCAN_OK | sources={len(out['sources'])} | books_count={out['books_count']}")
+          PY
+
+      - name: Commit kết quả quét kho nguồn nếu có thay đổi
+        run: |
+          git config user.name "koncauhe-bot"
+          git config user.email "bot@koncauhe.info.vn"
+          git add data/source_catalog_scan.json
+          git diff --cached --quiet || git commit -m "chore: dynamic source catalog scan" && git push || true
