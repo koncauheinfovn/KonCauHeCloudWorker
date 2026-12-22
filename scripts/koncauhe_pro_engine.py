@@ -365,3 +365,60 @@ def build_smart_dual_posts_pro(ep_num: int, book_title: str, ep_title: str, full
         fb_p = _kch_ensure_title_line1(res[1], ep_num, book_title, ep_title, is_fb=True)
         return (yt_p, fb_p)
     return res
+
+
+# === KCH_IMG_SMART_RETRY_V1 ===
+_orig_gen_img_pro = generate_scene_image_pro
+
+def _smart_crop_image(src_png, dst_png, target_aspect="9:16"):
+    from PIL import Image
+    im = Image.open(src_png).convert("RGB")
+    w, h = im.size
+    if target_aspect == "9:16":
+        tw, th = 1080, 1920
+    else:
+        tw, th = 1920, 1080
+    target_ratio = tw / float(th)
+    cur_ratio = w / float(h)
+    if cur_ratio > target_ratio:
+        new_w = int(h * target_ratio)
+        left = max(0, (w - new_w) // 2)
+        im = im.crop((left, 0, left + new_w, h))
+    else:
+        new_h = int(w / target_ratio)
+        top = max(0, (h - new_h) // 2)
+        im = im.crop((0, top, w, top + new_h))
+    im = im.resize((tw, th), Image.Resampling.LANCZOS)
+    im.save(dst_png, format="PNG")
+    return True
+
+def generate_scene_image_pro(prompt, out_png, api_key, aspect="16:9", seed=101):
+    import time as _t, urllib.parse as _up, urllib.request as _ur
+    from pathlib import Path as _P
+    out_p = _P(out_png)
+    # Try original (Gemini + Pollinations) with up to 3 polite retries
+    for attempt in range(3):
+        if attempt > 0:
+            _t.sleep(3.5 * attempt)
+        try:
+            ok = _orig_gen_img_pro(prompt, out_p, api_key, aspect=aspect, seed=seed + attempt * 7)
+            if ok and out_p.exists() and out_p.stat().st_size > 15000:
+                return True
+        except Exception:
+            pass
+    # Extra Pollinations fallback with model rotation (flux -> flux-realism -> turbo)
+    w, h = (1280, 720) if aspect == "16:9" else (720, 1280)
+    enc = _up.quote(str(prompt)[:420])
+    for m_idx, model in enumerate(["flux", "flux-realism", "turbo"]):
+        url = f"https://image.pollinations.ai/prompt/{enc}?width={w}&height={h}&seed={seed + 99 + m_idx}&model={model}&nologo=true"
+        try:
+            _t.sleep(2.5)
+            req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; KonCauHeBot/1.0)"})
+            with _ur.urlopen(req, timeout=45) as resp:
+                data = resp.read()
+            if data and len(data) > 15000:
+                out_p.write_bytes(data)
+                return True
+        except Exception:
+            continue
+    return False

@@ -739,7 +739,17 @@ def main():
 
         if args.aspect in ("both", "9:16"):
             _img9 = Path(_scene_dir) / f"scene_{_i:02d}_9x16.png"
-            if _pro_img(_sc["prompt_9x16"], _img9, _gemini_key, aspect="9:16", seed=500 + target_ky * 31 + _i):
+            _img16_ref = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
+            _got9 = False
+            if _img16_ref.exists() and _img16_ref.stat().st_size > 15000:
+                try:
+                    from scripts.koncauhe_pro_engine import _smart_crop_image as _sc_crop
+                    _got9 = _sc_crop(_img16_ref, _img9, target_aspect="9:16")
+                except Exception:
+                    _got9 = False
+            if not _got9:
+                _got9 = _pro_img(_sc["prompt_9x16"], _img9, _gemini_key, aspect="9:16", seed=500 + target_ky * 31 + _i)
+            if _got9:
                 _ok_img_9 += 1
             _items_9.append({"audio": _wav, "image": _img9, "text": _sc["text"]})
 
