@@ -60,11 +60,11 @@ jobs:
           cp -f data/books/full/*.txt docs/data/books/full/ 2>/dev/null || true
           git config user.name "KONCAUHE Cloud OCR Bot"
           git config user.email "bot@koncauhe.info.vn"
-          git add data/books docs/data/books
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
           if ! git diff --cached --quiet; then
-            git commit -m "chore(books): sync OCR v5 K'Ho SIL JSON+TXT"
+            echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
             git pull --rebase origin "${{ github.ref_name }}" || true
-            git push origin "HEAD:${{ github.ref_name }}"
+            echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
           else
             echo "Khong co thay doi moi trong CLOUD_BOOK_INDEX.json"
           fi

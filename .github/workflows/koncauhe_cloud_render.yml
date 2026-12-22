@@ -78,11 +78,11 @@ jobs:
           git config user.email "bot@koncauhe.info.vn"
           cp -r data/* docs/data/
           python3 scripts/koncauhe_notify.py --title "Hoàn tất Cloud Render Video 16:9 & 9:16" --message "Workflow koncauhe_cloud_render.yml đã hoàn tất và đồng bộ lên GitHub Pages." --level success
-          git add data/ docs/data/progress.json
-          git diff --cached --quiet || git commit -m "chore(render): update cloud render progress"
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
           for _try in 1 2 3 4 5; do
             git pull --rebase --autostash origin main || { git rebase --abort 2>/dev/null || true; git fetch origin main && git merge -X ours origin/main --no-edit; }
-            git push origin HEAD:main && break
+            echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
             echo "[RETRY $_try/5] git push conflict, waiting..."
             sleep $((_try * 3))
           done

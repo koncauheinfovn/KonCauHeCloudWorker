@@ -73,5 +73,5 @@ jobs:
           python3 scripts/sync_schedule_sheets_github.py || true
           git config user.name "koncauhe-bot"
           git config user.email "bot@koncauhe.info.vn"
-          git add data/schedule_sheet_live.json docs/data/schedule_sheet_live.json koncauhe-webapp/data/schedule_sheet_live.json 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "chore(schedule): sync Google Sheets SCHEDULE live [skip ci]" && git push origin HEAD:main)
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"

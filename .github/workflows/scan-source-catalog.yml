@@ -120,5 +120,5 @@ jobs:
         run: |
           git config user.name "koncauhe-bot"
           git config user.email "bot@koncauhe.info.vn"
-          git add data/source_catalog_scan.json
-          git diff --cached --quiet || git commit -m "chore: dynamic source catalog scan" && git push || true
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
+          echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
