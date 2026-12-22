@@ -657,12 +657,19 @@ def main():
         outro_script = f"Quý khán thính giả vừa lắng nghe {_ep_tag}: {entry['name']}. {_std_outro_fixed}" if not _raw_outro else (_raw_outro if "Git kah tơngai" in _raw_outro else f"{_raw_outro} {_std_outro_fixed}")
         full_script = f"{intro_script}\n\n{body_text}\n\n{outro_script}"
 
-    audio_mp3 = os.path.join(work, f"Ky{target_ky:02d}.mp3")
+    # === KCH_PRO_ENGINE_WIRED_V1 ===
     if "enforce_kho_sil_render_gate" in globals():
         enforce_kho_sil_render_gate(full_script, doc_state=str(book.get("doc_state") or "TEXT_APPROVED"))
-    full_script_tts = preprocess_koho_tts(full_script)
-    asyncio.run(synth_tts(full_script_tts, audio_mp3))
 
+    from scripts.koncauhe_pro_engine import (
+        split_text_no_truncation as _pro_split,
+        generate_tts_orus_pro as _pro_tts,
+        generate_scene_image_pro as _pro_img,
+        build_scene_video_pro as _pro_build_video,
+        build_smart_dual_posts_pro as _pro_posts,
+    )
+
+    _gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     base_name = f"{target_ky:02d}_KONCAUHE_{book['book_id']}_Ky{target_ky:02d}"
     mp4_16x9 = os.path.join(work, f"{base_name}_16x9.mp4")
     mp4_9x16 = os.path.join(work, f"{base_name}_9x16.mp4")
@@ -670,28 +677,119 @@ def main():
     logo = assets.get("koncauhe_logo.png", "")
     gong = assets.get("KONCAUHE_GONG_3S_48k.m4a", "")
 
-    _fn_16x9 = lambda: build_video(audio_mp3, entry["name"], mp4_16x9, "1920x1080",
-                intro=assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
-                outro=assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""), bgm=bgm, logo=logo, gong=gong)
-    _fn_9x16 = lambda: build_video(audio_mp3, entry["name"], mp4_9x16, "1080x1920",
-                intro=assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
-                outro=assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""), bgm=bgm, logo=logo, gong=gong)
+    # Build scene list (100% verbatim, 0 truncation)
+    _pro_scenes = []
+    if isinstance(_draft_data, dict) and isinstance(_draft_data.get("stage_C_scenes"), list) and len(_draft_data.get("stage_C_scenes")) > 0:
+        _sc_raw = _draft_data["stage_C_scenes"]
+        _wi_tts = str(_draft_data.get("stage_B_work_intro_tts") or "").strip()
+        if _wi_tts:
+            _p0 = _sc_raw[0] if isinstance(_sc_raw[0], dict) else {}
+            _pro_scenes.append({
+                "text": _wi_tts,
+                "prompt_16x9": str(_p0.get("prompt_16x9") or _p0.get("image_prompt") or f"Central Highlands Vietnam K'Ho traditional oil painting, {book['book_title']}, warm morning light, no text"),
+                "prompt_9x16": str(_p0.get("prompt_9x16") or _p0.get("image_prompt") or f"Vertical Central Highlands Vietnam K'Ho traditional oil painting, {book['book_title']}, warm morning light, no text"),
+            })
+        for _idx_s, _sc in enumerate(_sc_raw):
+            if not isinstance(_sc, dict):
+                continue
+            _st = str(_sc.get("tts_text") or _sc.get("narration") or _sc.get("text") or "").strip()
+            if not _st:
+                continue
+            _base_p = f"Central Highlands Vietnam K'Ho cultural heritage oil painting illustration, scene {_idx_s + 1} for {entry['name']}, warm natural lighting, painterly brushwork, no text, no watermark"
+            _pro_scenes.append({
+                "text": _st,
+                "prompt_16x9": str(_sc.get("prompt_16x9") or _sc.get("image_prompt") or _base_p),
+                "prompt_9x16": str(_sc.get("prompt_9x16") or _sc.get("image_prompt") or _base_p),
+            })
+        _nxt_tts = str(_draft_data.get("stage_C_next_episode_tts") or "").strip()
+        if _nxt_tts:
+            _plast = _sc_raw[-1] if isinstance(_sc_raw[-1], dict) else {}
+            _pro_scenes.append({
+                "text": _nxt_tts,
+                "prompt_16x9": str(_plast.get("prompt_16x9") or _plast.get("image_prompt") or f"Sunset over Central Highlands Vietnam mountains, serene oil painting, no text"),
+                "prompt_9x16": str(_plast.get("prompt_9x16") or _plast.get("image_prompt") or f"Vertical sunset over Central Highlands Vietnam mountains, serene oil painting, no text"),
+            })
+    else:
+        _chunks = _pro_split(full_script, max_chars=820)
+        for _idx_c, _ch in enumerate(_chunks):
+            _bp = f"Central Highlands Vietnam K'Ho cultural heritage oil painting, chapter {entry['name']}, part {_idx_c + 1}, warm golden light, rich forest scenery, no text, no watermark"
+            _pro_scenes.append({"text": _ch, "prompt_16x9": _bp, "prompt_9x16": _bp})
 
-    from concurrent.futures import ThreadPoolExecutor as _TPE; _jobs = ([_fn_16x9] if args.aspect in ("both", "16:9") else []) + ([_fn_9x16] if args.aspect in ("both", "9:16") else []); _ex = _TPE(max_workers=2); [_f.result() for _f in [_ex.submit(_j) for _j in _jobs]]; _ex.shutdown(wait=True); post_txt = os.path.join(work, f"{base_name}_POST.txt")
-    post_title = f"{target_ky:02d}. {book['book_title']} — {_ep_tag}: {entry['name']} 🌿✨"
-    with open(post_txt, "w", encoding="utf-8") as f:
-        _auth = f" ({book['author']})" if (book.get("include_author_intro") is True and book.get("author") and "Nhận diện tự động" not in str(book.get("author"))) else ""
-        _raw_post = f"{post_title}\n\nKính mời quý khán thính giả cùng lắng nghe {_ep_tag}: {entry['name']} trích từ tác phẩm {book['book_title']}{_auth}.\n\n#KONCAUHE #VanHoaKHo #VanHoaTayNguyen #AudioStory\n"
-        try:
-            from scripts.post_format_enforcer import enforce_post_format as _epf
-            _raw_post = _epf(_raw_post, ky_num=target_ky, book_title=book.get("book_title", ""), chapter_title=entry.get("name", ""))
-        except Exception:
-            pass
-        f.write(_raw_post)
+    print(f"[PRO ENGINE] Total scenes to render: {len(_pro_scenes)}")
+    _scene_dir = os.path.join(work, "pro_scenes")
+    os.makedirs(_scene_dir, exist_ok=True)
+    _items_16 = []
+    _items_9 = []
+    _ok_img_16 = 0
+    _ok_img_9 = 0
+
+    for _i, _sc in enumerate(_pro_scenes, 1):
+        _wav = Path(_scene_dir) / f"scene_{_i:02d}.wav"
+        _tts_text = preprocess_koho_tts(_sc["text"])
+        _ok_t = _pro_tts(_tts_text, _wav, _gemini_key, voice_name="Orus")
+        if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
+            raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus failed at scene {_i} — aborting to prevent robotic gTTS fallback!")
+
+        if args.aspect in ("both", "16:9"):
+            _img16 = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
+            if _pro_img(_sc["prompt_16x9"], _img16, _gemini_key, aspect="16:9", seed=100 + target_ky * 31 + _i):
+                _ok_img_16 += 1
+            _items_16.append({"audio": _wav, "image": _img16, "text": _sc["text"]})
+
+        if args.aspect in ("both", "9:16"):
+            _img9 = Path(_scene_dir) / f"scene_{_i:02d}_9x16.png"
+            if _pro_img(_sc["prompt_9x16"], _img9, _gemini_key, aspect="9:16", seed=500 + target_ky * 31 + _i):
+                _ok_img_9 += 1
+            _items_9.append({"audio": _wav, "image": _img9, "text": _sc["text"]})
+
+    # Hard image coverage guardrail (>= 80% real images)
+    if args.aspect in ("both", "16:9") and _ok_img_16 < max(1, int(0.8 * len(_pro_scenes))):
+        raise RuntimeError(f"[PRO GUARDRAIL] Only {_ok_img_16}/{len(_pro_scenes)} real 16:9 images generated — aborting black-screen video!")
+    if args.aspect in ("both", "9:16") and _ok_img_9 < max(1, int(0.8 * len(_pro_scenes))):
+        raise RuntimeError(f"[PRO GUARDRAIL] Only {_ok_img_9}/{len(_pro_scenes)} real 9:16 images generated — aborting black-screen video!")
+
+    print(f"[PRO ENGINE] Media ready: 16x9 imgs={_ok_img_16}/{len(_pro_scenes)} | 9x16 imgs={_ok_img_9}/{len(_pro_scenes)}")
+
+    if args.aspect in ("both", "16:9"):
+        _pro_build_video(
+            _items_16, Path(mp4_16x9), "1920x1080",
+            intro=assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
+            outro=assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
+            bgm=bgm, logo=logo, gong=gong,
+        )
+    if args.aspect in ("both", "9:16"):
+        _pro_build_video(
+            _items_9, Path(mp4_9x16), "1080x1920",
+            intro=assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
+            outro=assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
+            bgm=bgm, logo=logo, gong=gong,
+        )
+
+    # Smart AI Dual-Channel Professional Posts (YouTube SEO 16:9 + Facebook 9:16)
+    _next_entry = next((e for e in book.get("toc_entries", []) if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky + 1), None)
+    _next_title = str(_next_entry.get("name") or "") if _next_entry else "Kỳ tiếp theo"
+    _dual = _pro_posts(target_ky, book["book_title"], entry["name"], full_script, _next_title, _gemini_key)
+    if isinstance(_dual, dict):
+        _yt_post = str(_dual.get("yt_post") or _dual.get("youtube") or "").strip()
+        _fb_post = str(_dual.get("fb_post") or _dual.get("facebook") or "").strip()
+    elif isinstance(_dual, (tuple, list)) and len(_dual) >= 2:
+        _yt_post, _fb_post = str(_dual[0]).strip(), str(_dual[1]).strip()
+    else:
+        _yt_post = _fb_post = str(_dual).strip()
+
+    post_16_txt = os.path.join(work, f"{base_name}_16x9.txt")
+    post_9_txt  = os.path.join(work, f"{base_name}_9x16.txt")
+    with open(post_16_txt, "w", encoding="utf-8") as f:
+        f.write(_yt_post)
+    with open(post_9_txt, "w", encoding="utf-8") as f:
+        f.write(_fb_post)
+    print(f"[PRO POSTS] YT_16x9={len(_yt_post)} chars | FB_9x16={len(_fb_post)} chars")
 
     id_16 = upload_to_drive(drive, mp4_16x9, YT_FOLDER_ID, "video/mp4") if args.aspect in ("both", "16:9") else ""
     id_9 = upload_to_drive(drive, mp4_9x16, FB_FOLDER_ID, "video/mp4") if args.aspect in ("both", "9:16") else ""
-    id_post = upload_to_drive(drive, post_txt, POSTS_FOLDER_ID, "text/plain")
+    id_post_16 = upload_to_drive(drive, post_16_txt, POSTS_FOLDER_ID, "text/plain")
+    id_post_9  = upload_to_drive(drive, post_9_txt, POSTS_FOLDER_ID, "text/plain")
+    id_post = f"{id_post_16},{id_post_9}"
 
     if target_ky in prog.get("failed_queue", []):
         prog["failed_queue"].remove(target_ky)
