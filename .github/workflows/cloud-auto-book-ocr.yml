@@ -1,8 +1,8 @@
 name: KONCAUHE Cloud Auto Book OCR v5 (K'Ho SIL Multi-Tier + State Gate)
 
 on:
-# [TEMP_DISABLED_PUBLIC_TEST]   schedule:
-# [TEMP_DISABLED_PUBLIC_TEST]     - cron: '*/15 * * * *'
+  schedule:
+    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
       max_new_per_run:

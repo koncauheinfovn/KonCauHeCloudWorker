@@ -2,8 +2,8 @@ name: KONCAUHE Source Catalog Scanner (Dynamic 0% Hardcode)
 
 on:
   workflow_dispatch:
-# [TEMP_DISABLED_PUBLIC_TEST]   schedule:
-# [TEMP_DISABLED_PUBLIC_TEST]     - cron: '*/15 * * * *'
+  schedule:
+    - cron: '*/15 * * * *'
 
 permissions:
   contents: write

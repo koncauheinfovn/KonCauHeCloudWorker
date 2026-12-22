@@ -1,9 +1,9 @@
 name: KonCauHe 15m Auto Sync (Drive -> YouTube & Facebook)
 
 on:
-# [TEMP_DISABLED_PUBLIC_TEST]   schedule:
-# [TEMP_DISABLED_PUBLIC_TEST]     - cron: '5 2,5,8,11,14,17,20,23 * * *'   # 8 khung Audio Story (00:05..21:05 VN)
-# [TEMP_DISABLED_PUBLIC_TEST]     - cron: '35 0,3,6,9,12,15,18,21 * * *'  # 8 khung Karaoke (01:35..22:35 VN)
+  schedule:
+    - cron: '5 2,5,8,11,14,17,20,23 * * *'   # 8 khung Audio Story (00:05..21:05 VN)
+    - cron: '35 0,3,6,9,12,15,18,21 * * *'  # 8 khung Karaoke (01:35..22:35 VN)
   workflow_dispatch:
 
 concurrency:

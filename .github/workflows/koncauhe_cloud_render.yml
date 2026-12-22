@@ -14,8 +14,8 @@ on:
         description: "Tỉ lệ khung hình cần render (both, 16:9, 9:16)"
         required: false
         default: "both"
-# [TEMP_DISABLED_PUBLIC_TEST]   schedule:
-# [TEMP_DISABLED_PUBLIC_TEST]     - cron: "0 2,5,8,11,14,17,20,23 * * *"
+  schedule:
+    - cron: "0 2,5,8,11,14,17,20,23 * * *"
 permissions:
   contents: write
 jobs:
