@@ -70,7 +70,7 @@ jobs:
           KCH_ACTIVE_BOOK_STATE_B64: ${{ secrets.KCH_ACTIVE_BOOK_STATE_B64 }}
           KCH_TOKEN_MAIN_B64: ${{ secrets.KCH_TOKEN_MAIN_B64 }}
         run: |
-          if [ -n "$KCH_ACTIVE_BOOK_STATE_B64" ]; then mkdir -p "$(dirname 'active_book_state.json')"; echo "$KCH_ACTIVE_BOOK_STATE_B64" | base64 -d > 'active_book_state.json'; echo '[SECRET] Restored active_book_state.json'; fi
+          if [ -n "$KCH_ACTIVE_BOOK_STATE_B64" ]; then mkdir -p "$(dirname 'active_book_state.json')"; echo "$KCH_ACTIVE_BOOK_STATE_B64" | base64 -d | gunzip > 'active_book_state.json'; echo '[SECRET] Restored active_book_state.json'; fi
           python3 -u scripts/koncauhe_cloud_render.py \
             --book-id "${{ github.event.inputs.book_id || '' }}" \
             --ky "${{ github.event.inputs.ky || '0' }}" \
