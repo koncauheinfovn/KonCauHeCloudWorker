@@ -200,9 +200,9 @@ jobs:
         run: |
           mkdir -p ~/.apt-cache/partial
           if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls ~/.apt-cache/*.deb >/dev/null 2>&1; then
-            sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-download --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie || (sudo apt-get update -qq && sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie)
+            sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-download --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie espeak-ng || (sudo apt-get update -qq && sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie espeak-ng)
           else
-            sudo apt-get update -qq && sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie
+            sudo apt-get update -qq && sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie espeak-ng
           fi
           pip install --cache-dir ~/.cache/pip -U -q pypdf edge-tts gTTS google-api-python-client google-auth google-auth-oauthlib google-auth-httplib2 requests python-dotenv pillow
       - name: Render Full HD 16:9 & 9:16 (FFmpeg-Only)
