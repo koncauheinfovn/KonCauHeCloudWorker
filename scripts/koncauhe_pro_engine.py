@@ -481,8 +481,12 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
     lg_y = f"H-h-36" if w >= h else f"H-h-32"
 
     body_mkvs = []
+    valid_imgs = [_P(it["image"]) if isinstance(it, dict) else _P(it[0]) for it in scene_items]
+    valid_imgs = [p for p in valid_imgs if p.exists() and p.stat().st_size >= 1000]
     for idx, item in enumerate(scene_items):
         img_p = _P(item["image"]) if isinstance(item, dict) else _P(item[0])
+        if (not img_p.exists() or img_p.stat().st_size < 1000) and valid_imgs:
+            img_p = valid_imgs[min(idx, len(valid_imgs) - 1)]
         aud_p = _P(item["audio"]) if isinstance(item, dict) else _P(item[1])
         dur = max(1.8, _probe_duration(aud_p) + 0.45)
         frames = max(30, int(dur * 30))
