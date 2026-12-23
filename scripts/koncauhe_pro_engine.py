@@ -605,3 +605,21 @@ def build_smart_dual_posts_pro(ep_num, book_title, ep_title, full_text, next_ep_
                     lns[0] = t
                     res[k] = "\n".join(lns)
     return res
+# === KCH_PRO_ENGINE_V32_TTS_BACKOFF ===
+_kch_v32_prev_tts = generate_tts_orus_pro
+def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
+    import time as _t32
+    from pathlib import Path as _P32
+    out_p = _P32(out_wav)
+    for wait_s in (0, 15, 35, 65, 95):
+        if wait_s > 0:
+            print(f"[PRO TTS V3.2] RPM backoff {wait_s}s before retry...", flush=True)
+            _t32.sleep(wait_s)
+        try:
+            ok = _kch_v32_prev_tts(text, out_p, api_key, voice_name=voice_name)
+            if ok and out_p.exists() and out_p.stat().st_size > 4000:
+                _t32.sleep(3.0)
+                return True
+        except Exception as _e:
+            print(f"[PRO TTS V3.2] retryable err: {_e}", flush=True)
+    return False
