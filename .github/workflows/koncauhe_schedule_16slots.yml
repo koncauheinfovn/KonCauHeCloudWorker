@@ -1,0 +1,114 @@
+name: 3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)
+on:
+  schedule:
+    # 8 khung gio chan GMT+7: 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00
+    - cron: "0 2,5,8,11,14,17,20,23 * * *"
+    # 8 khung gio le GMT+7: 01:30, 04:30, 07:30, 10:30, 13:30, 16:30, 19:30, 22:30
+    - cron: "30 0,3,6,9,12,15,18,21 * * *"
+  workflow_dispatch:
+    inputs:
+      ky:
+        description: "Số Kỳ cần render (0 = tự động chọn kỳ tiếp theo chưa có MP4 trên Drive)"
+        required: false
+        default: "0"
+concurrency:
+  group: koncauhe-schedule-16slots
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  schedule-16slots-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cache Python pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-py311-pypdf-edgetts-gtts-gapi-v1
+          restore-keys: |
+            ${{ runner.os }}-pip-py311-
+      - name: Install FFmpeg, OCR & Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie > /dev/null
+          pip install --cache-dir ~/.cache/pip -q google-api-python-client google-auth google-auth-oauthlib pypdf edge-tts gTTS Pillow requests python-dotenv
+      - name: Auto-detect Next Unpublished Scheduled Episode (ky >= 5)
+        id: next_ep
+        env:
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          INPUT_KY: ${{ github.event.inputs.ky || '0' }}
+        run: |
+          python3 - << 'PYEOF'
+          import base64, gzip, json, os, re
+          from google.oauth2.credentials import Credentials
+          from google.auth.transport.requests import Request
+          from googleapiclient.discovery import build
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          in_ky = int(os.environ.get("INPUT_KY") or "0")
+          if in_ky >= 1:
+              open(out_path, "a").write(f"ky={in_ky}\n")
+              print(f"[SCHED-16] Manual ky={in_ky}")
+              raise SystemExit(0)
+
+          def load_tok():
+              for k in ("GDRIVE_TOKEN_JSON", "GOOGLE_DRIVE_TOKEN_JSON"):
+                  raw = (os.environ.get(k) or "").strip()
+                  if raw.startswith("{"):
+                      return json.loads(raw)
+              b64 = (os.environ.get("KCH_TOKEN_DRIVE_B64") or "").strip()
+              if b64:
+                  rb = base64.b64decode(b64)
+                  try: rb = gzip.decompress(rb)
+                  except Exception: pass
+                  return json.loads(rb.decode("utf-8"))
+              return None
+
+          tok_d = load_tok()
+          creds = Credentials.from_authorized_user_info(tok_d)
+          if creds.expired and creds.refresh_token:
+              creds.refresh(Request())
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+
+          # Quet cac video KyXX_16x9.mp4 da co tren Drive de khong bao gio render trung
+          res = drive.files().list(
+              q="name contains '_16x9.mp4' and trashed = false",
+              pageSize=200, fields="files(id,name)"
+          ).execute()
+          existing = {1, 2, 3, 4}
+          for f in res.get("files", []):
+              m = re.search(r"Ky0*(\d{1,3})_16x9\.mp4", f.get("name", ""), re.I)
+              if m:
+                  existing.add(int(m.group(1)))
+          next_ky = 5
+          while next_ky in existing and next_ky < 99:
+              next_ky += 1
+          open(out_path, "a").write(f"ky={next_ky}\n")
+          print(f"[SCHED-16] Existing={sorted(existing)} -> Auto-selected next_ky={next_ky}")
+          PYEOF
+      - name: Render Scheduled Episode Full HD 16:9 & 9:16
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+        run: |
+          python3 scripts/koncauhe_cloud_render.py --ky "${{ steps.next_ep.outputs.ky }}" --aspect both
+      - name: Auto-publish Scheduled Episode to Social Media
+        env:
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_2_ACCESS_TOKEN: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+        run: |
+          python3 scripts/github_drive_to_social.py
