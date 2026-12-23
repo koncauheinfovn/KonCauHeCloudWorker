@@ -623,3 +623,76 @@ def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
         except Exception as _e:
             print(f"[PRO TTS V3.2] retryable err: {_e}", flush=True)
     return False
+# === KCH_PRO_ENGINE_V4_PERMANENT_TTS ===
+GEMINI_TTS_MODELS = [
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+]
+def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
+    """V4 Permanent TTS: verified 2.5 TTS models, 520-char safe chunks, 90s timeout, per-chunk RPM backoff, safe inlineData scan."""
+    import time as _t4, json as _j4, base64 as _b4, urllib.request as _ur4, urllib.error as _ue4
+    from pathlib import Path as _P4
+
+    out_p = _P4(out_wav)
+    chunks = split_text_no_truncation(text, max_chars=520)
+    if not chunks:
+        return False
+
+    keys = [k.strip() for k in [api_key, os.environ.get("GEMINI_API_KEY_2", ""), os.environ.get("GEMINI_API_KEY_3", "")] if k and k.strip()]
+    pcm_all = bytearray()
+
+    for idx, ch in enumerate(chunks):
+        ok = False
+        last_err = ""
+        for round_idx, wait_s in enumerate((0, 10, 25, 50, 80)):
+            if wait_s > 0:
+                print(f"[PRO TTS V4] Chunk {idx+1}/{len(chunks)} backoff {wait_s}s (last={last_err})", flush=True)
+                _t4.sleep(wait_s)
+            for m in GEMINI_TTS_MODELS:
+                for k in keys:
+                    prompt_txt = ch if round_idx % 2 == 0 else f"Đọc đúng nguyên văn đoạn sau, không thêm bớt:\n{ch}"
+                    payload = {
+                        "contents": [{"parts": [{"text": prompt_txt}]}],
+                        "generationConfig": {
+                            "responseModalities": ["AUDIO"],
+                            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
+                        },
+                    }
+                    try:
+                        req = _ur4.Request(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={k}",
+                            data=_j4.dumps(payload).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with _ur4.urlopen(req, timeout=90) as resp:
+                            d = _j4.loads(resp.read().decode("utf-8"))
+                        parts = d.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                        raw = b""
+                        for pt in parts:
+                            b64 = pt.get("inlineData", {}).get("data", "")
+                            if b64:
+                                raw = _b4.b64decode(b64)
+                                break
+                        if len(raw) > 1500:
+                            pcm_all.extend(raw)
+                            ok = True
+                            break
+                        last_err = f"{m}:empty_audio"
+                    except _ue4.HTTPError as e:
+                        last_err = f"{m}:HTTP_{e.code}"
+                        if e.code == 429:
+                            _t4.sleep(4)
+                    except Exception as e:
+                        last_err = f"{m}:{str(e)[:60]}"
+                        _t4.sleep(2)
+                if ok:
+                    break
+            if ok:
+                break
+        if not ok:
+            print(f"[PRO TTS V4 ERR] Chunk {idx+1}/{len(chunks)} failed after all retries (last={last_err})", flush=True)
+            return False
+        _t4.sleep(2.5)
+
+    _pcm_to_wav(bytes(pcm_all), out_p, rate=24000)
+    return out_p.exists() and out_p.stat().st_size > 4000
