@@ -763,7 +763,54 @@ def main():
             _tts_text = preprocess_koho_tts(_sc["text"])
             _ok_t = _pro_tts(_tts_text, _wav, _gemini_key, voice_name=str(_sc.get("voice_name") or "Orus"))
         if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
-            raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus failed at scene {_i} — aborting to prevent robotic gTTS fallback!")
+            # KCH_EDGE_NEURAL_FALLBACK_V1: dung edge-tts vi-VN-NamMinhNeural cat ngan <=450 ky tu khi Gemini 429
+            try:
+                import asyncio as _a_fb, edge_tts as _et_fb, tempfile as _tf_fb, subprocess as _sp_fb, re as _re_fb
+                _clean_fb = _re_fb.sub(r'[“”"<>]', ' ', preprocess_koho_tts(_sc["text"])).strip()
+                _clean_fb = _re_fb.sub(r"\s+", " ", _clean_fb)
+                _sents_fb = _re_fb.split(r"(?<=[.!?;:])\s+", _clean_fb)
+                _cks_fb, _cur_fb = [], ""
+                for _sf in _sents_fb:
+                    if not _sf: continue
+                    if len(_cur_fb) + len(_sf) + 1 <= 450:
+                        _cur_fb = f"{_cur_fb} {_sf}".strip()
+                    else:
+                        if _cur_fb: _cks_fb.append(_cur_fb)
+                        _cur_fb = _sf[:450]
+                if _cur_fb: _cks_fb.append(_cur_fb)
+                async def _run_et_fb(_ck_list, _td_fb):
+                    _pws = []
+                    for _ci, _ch in enumerate(_ck_list, 1):
+                        _mp3 = os.path.join(_td_fb, f"c{_ci:02d}.mp3")
+                        _pw = os.path.join(_td_fb, f"c{_ci:02d}.wav")
+                        _done_c = False
+                        for _vc in ("vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"):
+                            for _at in range(2):
+                                try:
+                                    await _et_fb.Communicate(_ch, voice=_vc, rate="+0%").save(_mp3)
+                                    if os.path.exists(_mp3) and os.path.getsize(_mp3) > 512:
+                                        _done_c = True; break
+                                except Exception:
+                                    await _a_fb.sleep(1.0)
+                            if _done_c: break
+                        if not _done_c:
+                            return []
+                        _sp_fb.run(["ffmpeg", "-y", "-i", _mp3, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", _pw], stdout=_sp_fb.DEVNULL, stderr=_sp_fb.DEVNULL, check=True)
+                        _pws.append(_pw)
+                    return _pws
+                with _tf_fb.TemporaryDirectory() as _td_fb:
+                    _pws = _a_fb.run(_run_et_fb(_cks_fb, _td_fb))
+                    if _pws:
+                        _lf = os.path.join(_td_fb, "list.txt")
+                        open(_lf, "w", encoding="utf-8").write("\n".join(f"file '{p}'" for p in _pws))
+                        _sp_fb.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", _lf, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(_wav)], stdout=_sp_fb.DEVNULL, stderr=_sp_fb.DEVNULL, check=True)
+                        if _wav.exists() and _wav.stat().st_size > 1000:
+                            _ok_t = True
+                            print(f"[TTS FALLBACK NEURAL] Scene {_i}: edge-tts vi-VN-NamMinhNeural OK ({len(_cks_fb)} chunks)")
+            except Exception as _ef:
+                print(f"[TTS FALLBACK NEURAL WARN] Scene {_i}: {_ef}")
+        if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
+            raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus & Neural fallback failed at scene {_i}!")
 
         if args.aspect in ("both", "16:9"):
             _img16 = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
