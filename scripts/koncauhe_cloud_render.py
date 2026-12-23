@@ -441,8 +441,10 @@ def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
             _pkg_q = json.loads(_raw_q.decode("utf-8"))
             _ntts, _ndisp = extract_tts_and_display_from_draft(_pkg_q)
             if not _ntts or len(_ntts) < 50:
-                _scs = (_pkg_q.get("stages") or {}).get("stage_C_scenes") or _pkg_q.get("stage_C_scenes") or []
-                _ntts = "\n\n".join(str(s.get("tts_text") or "").strip() for s in _scs if isinstance(s, dict) and str(s.get("tts_text") or "").strip())
+                _scs = (_pkg_q.get("stages") or {}).get("stage_C_scenes") or _pkg_q.get("stage_C_scenes") or _pkg_q.get("scenes") or []
+                _ntts = "\n\n".join(str(s.get("tts_text") or s.get("narration") or s.get("lyrics") or s.get("lyric") or s.get("text") or "").strip() for s in _scs if isinstance(s, dict) and str(s.get("tts_text") or s.get("narration") or s.get("lyrics") or s.get("lyric") or s.get("text") or "").strip())
+            if not _ntts:
+                _ntts = str(_pkg_q.get("lyrics_full") or _pkg_q.get("full_script") or _pkg_q.get("script") or _pkg_q.get("body_text") or _pkg_q.get("song_title") or _pkg_q.get("title") or "").strip()
             if not _ntts:
                 raise RuntimeError(f"QUEUE_FILE_ID={_qfid} khong co noi dung tts_text hop le")
             print(f"[QUEUE-LOCK] Loaded exact QUEUE_FILE_ID={_qfid} ({_qname}, {len(_ntts)} chars)", flush=True)
@@ -802,8 +804,9 @@ def main():
     # Build scene list (100% verbatim, 0 truncation)
     _pro_scenes = []
     _d_st = (_draft_data.get("stages") if isinstance(_draft_data, dict) and isinstance(_draft_data.get("stages"), dict) else _draft_data) if isinstance(_draft_data, dict) else {}
-    if isinstance(_d_st, dict) and isinstance(_d_st.get("stage_C_scenes"), list) and len(_d_st.get("stage_C_scenes")) > 0:
-        _sc_raw = _d_st["stage_C_scenes"]
+    _sc_cand = (_d_st.get("stage_C_scenes") if isinstance(_d_st, dict) else None) or (_draft_data.get("scenes") if isinstance(_draft_data, dict) else None)
+    if isinstance(_sc_cand, list) and len(_sc_cand) > 0:
+        _sc_raw = _sc_cand
         _wi_tts = str(_d_st.get("stage_B_work_intro_tts") or "").strip()
         if _wi_tts:
             _p0 = _sc_raw[0] if isinstance(_sc_raw[0], dict) else {}
@@ -815,7 +818,7 @@ def main():
         for _idx_s, _sc in enumerate(_sc_raw):
             if not isinstance(_sc, dict):
                 continue
-            _st = str(_sc.get("tts_text") or _sc.get("narration") or _sc.get("text") or "").strip()
+            _st = str(_sc.get("tts_text") or _sc.get("narration") or _sc.get("lyrics") or _sc.get("lyric") or _sc.get("text") or "").strip()
             if not _st:
                 continue
             _base_p = f"Central Highlands Vietnam K'Ho cultural heritage oil painting illustration, scene {_idx_s + 1} for {entry['name']}, warm natural lighting, painterly brushwork, no text, no watermark"
@@ -824,8 +827,8 @@ def main():
                 "prompt_16x9": str(_sc.get("prompt_16x9") or _sc.get("image_prompt") or _base_p),
                 "prompt_9x16": str(_sc.get("prompt_9x16") or _sc.get("image_prompt") or _base_p),
                 "audio_drive_id": str(_sc.get("audio_drive_id") or "").strip(),
-                "image_drive_id": str(_sc.get("image_drive_id") or "").strip(),
-                "image_9x16_drive_id": str(_sc.get("image_9x16_drive_id") or "").strip(),
+                "image_drive_id": str(_sc.get("image_drive_id") or _sc.get("image_16x9_drive_id") or _sc.get("image_16_9_drive_id") or "").strip(),
+                "image_9x16_drive_id": str(_sc.get("image_9x16_drive_id") or _sc.get("image_9_16_drive_id") or "").strip(),
                 "voice_name": str(_sc.get("voice_name") or "Orus").strip(),
             })
         _nxt_tts = str(_d_st.get("stage_C_next_episode_tts") or "").strip()
@@ -927,7 +930,7 @@ def main():
             except Exception as _ef:
                 print(f"[TTS FALLBACK NEURAL WARN] Scene {_i}: {_ef}")
         if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
-            if not _kch_emergency_tts_chunked(locals().get('_sc_txt', ''), locals().get('_wav_p', '')):
+            if not _kch_emergency_tts_chunked(preprocess_koho_tts(_sc["text"]), str(_wav)):
                 raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus & Neural fallback failed at scene {_i}!")
 
         if args.aspect in ("both", "16:9"):
@@ -989,8 +992,9 @@ def main():
     # Smart AI Dual-Channel Professional Posts (YouTube SEO 16:9 + Facebook 9:16)
     _next_entry = next((e for e in book.get("toc_entries", []) if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky + 1), None)
     _next_title = str(_next_entry.get("name") or "") if _next_entry else "Kỳ tiếp theo"
-    _pre_yt = str((_d_st.get("yt_post_text") if isinstance(locals().get("_d_st"), dict) else "") or "").strip()
-    _pre_fb = str((_d_st.get("fb_post_text") if isinstance(locals().get("_d_st"), dict) else "") or "").strip()
+    _sp_top = (_draft_data.get("social_posts") if isinstance(_draft_data, dict) and isinstance(_draft_data.get("social_posts"), dict) else {})
+    _pre_yt = str((_d_st.get("yt_post_text") if isinstance(locals().get("_d_st"), dict) else "") or ((_sp_top.get("youtube_16x9") or {}).get("description") if isinstance(_sp_top.get("youtube_16x9"), dict) else "") or _sp_top.get("youtube_post") or "").strip()
+    _pre_fb = str((_d_st.get("fb_post_text") if isinstance(locals().get("_d_st"), dict) else "") or ((_sp_top.get("facebook_9x16") or {}).get("caption") if isinstance(_sp_top.get("facebook_9x16"), dict) else "") or _sp_top.get("facebook_post") or "").strip()
     if _pre_yt and _pre_fb:
         _yt_post, _fb_post = _pre_yt, _pre_fb
         print(f"[FFMPEG-ONLY] Dung bai dang 7 phan co san tu Gemini (0 API call)")
