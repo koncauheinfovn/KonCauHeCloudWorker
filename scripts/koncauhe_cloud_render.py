@@ -1,3 +1,8 @@
+
+# === KCH_44_PURPOSES_GEMINI_ONLY_IMAGE_LOCK ===
+KCH_ALLOW_GITHUB_IMAGE_GEN = False
+KCH_PRESERVE_USER_IMAGES = True
+# === END KCH_44_PURPOSES_GEMINI_ONLY_IMAGE_LOCK ===
 try:
     from scripts.gemini_ocr_checker import discover_live_gemini_models, proofread_ocr_with_gemini, extract_tts_and_display_from_draft
 except Exception:
