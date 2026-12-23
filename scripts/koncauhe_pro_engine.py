@@ -422,3 +422,186 @@ def generate_scene_image_pro(prompt, out_png, api_key, aspect="16:9", seed=101):
         except Exception:
             continue
     return False
+
+# === KCH_PRO_ENGINE_V3_4FIXES ===
+def _kch_v3_resolve_logo(logo_arg: str = "") -> str:
+    if logo_arg and os.path.exists(logo_arg) and os.path.getsize(logo_arg) > 5000:
+        return logo_arg
+    candidates = [
+        "assets/logo_koncauhe_info_vn.png",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "logo_koncauhe_info_vn.png"),
+        "logo_koncauhe_info_vn.png",
+        "logo.png",
+    ]
+    for c in candidates:
+        if os.path.exists(c) and os.path.getsize(c) > 5000:
+            return c
+    return ""
+
+def _kch_v3_enrich_highlands_prompt(prompt: str) -> str:
+    p = str(prompt or "").strip()
+    low = p.lower()
+    anchor = (
+        "Authentic Southern Central Highlands of Vietnam (Tay Nguyen, Lam Dong plateau), "
+        "red basalt hills, misty tropical pine forests and deep jungle valleys, "
+        "traditional K'Ho and Ma wooden stilt longhouses with thatched roofs, "
+        "indigenous Vietnamese highland people with warm tan skin wearing traditional black-red-white brocade (tho cam), "
+        "warm cinematic oil painting style, zero text, zero watermark, no snow, no European mountains, no Western castles."
+    )
+    if "tay nguyen" not in low and "central highlands" not in low and "lam dong" not in low:
+        return f"{p}. Setting: {anchor}"
+    if "no snow" not in low:
+        return f"{p}. {anchor}"
+    return p
+
+_kch_v3_prev_gen_img = generate_scene_image_pro
+def generate_scene_image_pro(prompt, out_png, api_key, aspect="16:9", seed=101):
+    enriched = _kch_v3_enrich_highlands_prompt(prompt)
+    return _kch_v3_prev_gen_img(enriched, out_png, api_key, aspect=aspect, seed=seed)
+
+def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm="", logo="", gong=""):
+    """V3 Broadcast Engine: bottom-right circular logo, smooth fades, lossless PCM intermediate (zero hiss), single AAC encode."""
+    from pathlib import Path as _P
+    from subprocess import run as _exec_ff
+    out_mp4 = _P(out_mp4)
+    w, h = map(int, size.split("x"))
+    work = out_mp4.parent / f"work_v3_{out_mp4.stem}"
+    work.mkdir(parents=True, exist_ok=True)
+    logo_path = _kch_v3_resolve_logo(logo)
+    lg_size = 124 if w >= h else 112
+    lg_x = f"W-w-36" if w >= h else f"W-w-28"
+    lg_y = f"H-h-36" if w >= h else f"H-h-32"
+
+    body_mkvs = []
+    for idx, item in enumerate(scene_items):
+        img_p = _P(item["image"]) if isinstance(item, dict) else _P(item[0])
+        aud_p = _P(item["audio"]) if isinstance(item, dict) else _P(item[1])
+        dur = max(1.8, _probe_duration(aud_p) + 0.45)
+        frames = max(30, int(dur * 30))
+        # Ken Burns muot, khong rung
+        if idx % 2 == 0:
+            zp = f"zoompan=z='min(zoom+0.00045,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
+        else:
+            zp = f"zoompan=z='if(lte(zoom,1.0),1.10,max(1.0,zoom-0.00045))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps=30"
+
+        fade_out_v = max(0.2, dur - 0.55)
+        fade_out_a = max(0.1, dur - 0.18)
+        inputs = ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(img_p), "-i", str(aud_p)]
+
+        if logo_path:
+            inputs += ["-i", logo_path]
+            vf = (
+                f"[0:v]scale={w*2}:{h*2}:force_original_aspect_ratio=increase,crop={w*2}:{h*2},{zp},"
+                f"fade=t=in:st=0:d=0.55,fade=t=out:st={fade_out_v:.3f}:d=0.55,format=yuv420p[bg];"
+                f"[2:v]scale={lg_size}:-1,format=rgba[lg];"
+                f"[bg][lg]overlay={lg_x}:{lg_y}:format=auto,format=yuv420p[vout]"
+            )
+        else:
+            vf = (
+                f"[0:v]scale={w*2}:{h*2}:force_original_aspect_ratio=increase,crop={w*2}:{h*2},{zp},"
+                f"fade=t=in:st=0:d=0.55,fade=t=out:st={fade_out_v:.3f}:d=0.55,format=yuv420p[vout]"
+            )
+
+        # Loc nhieu triet de tren tung clip + giu PCM lossless 48kHz Stereo (chong xi xot)
+        af = (
+            f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"highpass=f=85,lowpass=f=11000,afftdn=nf=-25,"
+            f"apad=pad_dur=0.45,atrim=0:{dur:.3f},"
+            f"afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out_a:.3f}:d=0.18[aout]"
+        )
+
+        clip_mkv = work / f"scene_{idx:03d}.mkv"
+        _exec_ff([
+            "ffmpeg", "-y", *inputs,
+            "-filter_complex", f"{vf};{af}",
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+            str(clip_mkv)
+        ], check=True, capture_output=True)
+        body_mkvs.append(clip_mkv)
+
+    # Ghep than bai bang concat demuxer (0 giat, 0 tieng tach ranh gioi)
+    body_list = work / "body_list.txt"
+    body_list.write_text("\n".join(f"file '{p.resolve()}'" for p in body_mkvs) + "\n", encoding="utf-8")
+    body_raw = work / "body_raw.mkv"
+    _exec_ff(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(body_list), "-c", "copy", str(body_raw)], check=True, capture_output=True)
+
+    # Tron BGM em (-26dB, lowpass 3200Hz) + Gong 3s + Loudnorm chuan phat song (PCM lossless)
+    body_mixed = work / "body_mixed.mkv"
+    if bgm and os.path.exists(bgm):
+        minp = ["-i", str(body_raw), "-stream_loop", "-1", "-i", bgm]
+        if gong and os.path.exists(gong):
+            minp += ["-i", gong]
+            af_mix = (
+                "[0:a]aresample=48000,aformat=channel_layouts=stereo[v];"
+                "[1:a]aresample=48000,aformat=channel_layouts=stereo,lowpass=f=3200,volume=0.055[b];"
+                "[2:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.22[g];"
+                "[v][b][g]amix=inputs=3:duration=first:dropout_transition=2:normalize=0,"
+                "loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.92[aout]"
+            )
+        else:
+            af_mix = (
+                "[0:a]aresample=48000,aformat=channel_layouts=stereo[v];"
+                "[1:a]aresample=48000,aformat=channel_layouts=stereo,lowpass=f=3200,volume=0.055[b];"
+                "[v][b]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+                "loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.92[aout]"
+            )
+        _exec_ff([
+            "ffmpeg", "-y", *minp, "-filter_complex", af_mix,
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "copy", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+            str(body_mixed)
+        ], check=True, capture_output=True)
+    else:
+        body_mixed = body_raw
+
+    # Chuan hoa Intro & Outro chung sang MKV + PCM 48kHz roi ghep 1 lan duy nhat ra MP4 AAC 256k
+    final_parts = []
+    if intro and os.path.exists(intro):
+        ip = work / "intro_norm.mkv"
+        _exec_ff([
+            "ffmpeg", "-y", "-i", intro,
+            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+            "-af", "aresample=48000,aformat=channel_layouts=stereo",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+            str(ip)
+        ], check=True, capture_output=True)
+        final_parts.append(ip)
+
+    final_parts.append(body_mixed)
+
+    if outro and os.path.exists(outro):
+        op = work / "outro_norm.mkv"
+        _exec_ff([
+            "ffmpeg", "-y", "-i", outro,
+            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+            "-af", "aresample=48000,aformat=channel_layouts=stereo",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+            str(op)
+        ], check=True, capture_output=True)
+        final_parts.append(op)
+
+    flist = work / "final_list.txt"
+    flist.write_text("\n".join(f"file '{p.resolve()}'" for p in final_parts) + "\n", encoding="utf-8")
+    _exec_ff([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(flist),
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", str(out_mp4)
+    ], check=True, capture_output=True)
+
+_kch_v3_prev_posts = build_smart_dual_posts_pro
+def build_smart_dual_posts_pro(ep_num, book_title, ep_title, full_text, next_ep_title, api_key):
+    res = _kch_v3_prev_posts(ep_num, book_title, ep_title, full_text, next_ep_title, api_key)
+    if isinstance(res, dict):
+        for k in ("yt_post", "youtube_post"):
+            if k in res and res[k]:
+                lns = str(res[k]).splitlines()
+                if lns and len(lns[0]) > 95:
+                    t = lns[0][:95].rsplit(" ", 1)[0].rstrip(" -|—:")
+                    lns[0] = t
+                    res[k] = "\n".join(lns)
+    return res
