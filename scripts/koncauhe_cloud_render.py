@@ -439,13 +439,7 @@ def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
         ).execute()
         files = res.get("files", []) or []
         pat = re.compile(rf"^RENDER_NOW_KY{target_ky:02d}.*\.json$", re.IGNORECASE)
-        env_qfid = os.environ.get("QUEUE_FILE_ID", "").strip()
-        env_qfname = os.environ.get("QUEUE_FILE_NAME", "").strip()
-        if env_qfid:
-            matched = {"id": env_qfid, "name": env_qfname or f"RENDER_NOW_QUEUE_{target_ky:02d}.json"}
-            print(f"[DRAFT CHECK] Su dung truc tiep QUEUE_FILE_ID tu workflow: {matched['name']} ({env_qfid})", flush=True)
-        else:
-            matched = next((f for f in files if pat.match(str(f.get("name") or ""))), None)
+        matched = next((f for f in files if pat.match(str(f.get("name") or ""))), None)
         if not matched:
             print(f"[DRAFT CHECK] Khong tim thay tep {prefix}*.json tren Drive; chuyen sang nhanh OCR PDF.")
             return None, None, None
@@ -676,7 +670,12 @@ def main():
     )
 
     _gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    base_name = f"{target_ky:02d}_KONCAUHE_{book['book_id']}_Ky{target_ky:02d}"
+    _of = (_draft_data.get("output_filenames") if isinstance(_draft_data, dict) else None) or {}
+    _custom_v16 = str(_of.get("video_16x9") or "").strip()
+    if _custom_v16:
+        base_name = _custom_v16.removesuffix(".mp4").removesuffix("_16x9")
+    else:
+        base_name = f"{target_ky:02d}_KONCAUHE_{book['book_id']}_Ky{target_ky:02d}"
     mp4_16x9 = os.path.join(work, f"{base_name}_16x9.mp4")
     mp4_9x16 = os.path.join(work, f"{base_name}_9x16.mp4")
     bgm = assets.get("KONCAUHE_BGM_BINHCA_TAYNGUYEN_48k.m4a", "")
