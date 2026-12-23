@@ -486,7 +486,7 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
 
         fade_out_v = max(0.2, dur - 0.55)
         fade_out_a = max(0.1, dur - 0.18)
-        inputs = ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(img_p), "-i", str(aud_p)]
+        inputs = ["-i", str(img_p), "-i", str(aud_p)]
 
         if logo_path:
             inputs += ["-i", logo_path]
@@ -517,10 +517,11 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30",
             "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
-            str(clip_mkv)
+          "-t", f"{dur:.3f}",   str(clip_mkv)
         ], check=True, capture_output=True)
         body_mkvs.append(clip_mkv)
-
+        print(f"[FFMPEG V3] {size} Scene {idx+1}/{len(scene_items)} OK ({dur:.1f}s)", flush=True)
+        
     # Ghep than bai bang concat demuxer (0 giat, 0 tieng tach ranh gioi)
     body_list = work / "body_list.txt"
     body_list.write_text("\n".join(f"file '{p.resolve()}'" for p in body_mkvs) + "\n", encoding="utf-8")
