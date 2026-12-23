@@ -554,6 +554,50 @@ def _ocr_page_with_gemini_fallback(pdf_path: str, pno: int):
     return _ocr_out
 
 
+
+def _kch_emergency_tts_chunked(text_str, out_wav):
+    import tempfile as _tf, subprocess as _sp, re as _re
+    if not out_wav:
+        return False
+    chunks = [c.strip() for c in _re.split(r"(?<=[.!?;:\n])\s+", str(text_str or "").strip()) if c.strip()]
+    if not chunks:
+        chunks = [str(text_str or "Kon Cau He")[:200]]
+    packed, buf = [], ""
+    for c in chunks:
+        if len(buf) + len(c) + 1 <= 240:
+            buf = (buf + " " + c).strip()
+        else:
+            if buf: packed.append(buf)
+            buf = c[:240]
+    if buf: packed.append(buf)
+    try:
+        from gtts import gTTS
+        parts, td = [], _tf.mkdtemp(prefix="kch_gtts_")
+        for idx, ck in enumerate(packed):
+            mp3p = os.path.join(td, f"p_{idx:03d}.mp3")
+            gTTS(text=ck, lang="vi", slow=False).save(mp3p)
+            if os.path.exists(mp3p) and os.path.getsize(mp3p) > 500:
+                parts.append(mp3p)
+        if parts:
+            lst = os.path.join(td, "list.txt")
+            with open(lst, "w", encoding="utf-8") as lf:
+                for p in parts:
+                    lf.write(f"file '{p}'\n")
+            _sp.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", out_wav], check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            if os.path.exists(out_wav) and os.path.getsize(out_wav) > 2000:
+                print(f"[TTS EMERGENCY OK] gTTS chunked ({len(parts)} chunks) -> {out_wav}")
+                return True
+    except Exception as _ge:
+        print(f"[TTS EMERGENCY gTTS ERR] {_ge}")
+    try:
+        _sp.run(["espeak-ng", "-v", "vi", "-w", out_wav, str(text_str or "Kon Cau He")[:1500]], check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+        if os.path.exists(out_wav) and os.path.getsize(out_wav) > 1000:
+            print(f"[TTS EMERGENCY OK] espeak-ng offline -> {out_wav}")
+            return True
+    except Exception as _ee:
+        print(f"[TTS EMERGENCY espeak ERR] {_ee}")
+    return False
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--book-id", default="")
@@ -841,7 +885,8 @@ def main():
             except Exception as _ef:
                 print(f"[TTS FALLBACK NEURAL WARN] Scene {_i}: {_ef}")
         if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
-            raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus & Neural fallback failed at scene {_i}!")
+            if not _kch_emergency_tts_chunked(locals().get('_sc_txt', ''), locals().get('_wav_p', '')):
+                raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus & Neural fallback failed at scene {_i}!")
 
         if args.aspect in ("both", "16:9"):
             _img16 = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"

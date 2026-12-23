@@ -454,9 +454,30 @@ def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
         log.warning("Auto-record/cleanup warn: %s", e)
 # === KCH_SOCIAL_HISTORY_CLEANUP_V2_END ===
 
+
+def _kch_sheets_get_retry(sheets_svc, spreadsheet_id, range_name, max_tries=6):
+    import time as _t_rt
+    waits = [4, 8, 15, 25, 45, 65]
+    for _attempt in range(max_tries):
+        try:
+            return sheets_svc.spreadsheets().values().get(
+                spreadsheetId=spreadsheet_id, range=range_name
+            ).execute()
+        except Exception as _err:
+            _msg = str(_err)
+            if ("429" in _msg or "RATE_LIMIT_EXCEEDED" in _msg or "Quota exceeded" in _msg) and _attempt < max_tries - 1:
+                _w = waits[_attempt]
+                print(f"[SHEETS 429 RETRY {_attempt+1}/{max_tries}] Doi {_w}s roi doc lai {range_name}...")
+                _t_rt.sleep(_w)
+                continue
+            if "429" in _msg or "RATE_LIMIT_EXCEEDED" in _msg:
+                print(f"[SHEETS 429 FALLBACK] Bo qua doc {range_name} sau {max_tries} lan thu, dung PUBLISHED_HISTORY.json.")
+                return {"values": []}
+            raise
+
 def get_published_ids(sheets) -> set[str]:
     """Đọc danh sách file_id đã đăng từ VIDEO_QUEUE để GitHub Actions không bao giờ đăng trùng."""
-    res = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="VIDEO_QUEUE!A1:M5000").execute()
+    res = _kch_sheets_get_retry(sheets, SHEET_ID, "VIDEO_QUEUE!A1:M5000")
     done = set()
     for row in res.get("values", []):
         row_str = " ".join(row)
@@ -726,7 +747,7 @@ def load_publish_flags(drive=None) -> dict:
 
 def get_shorts_tracking(sheets) -> tuple[set[str], set[str], dict[str, str], int]:
     """Đọc riêng trạng thái Shorts đã đăng, map link YouTube 16:9 theo Kỳ, và số Shorts đã đăng hôm nay."""
-    res = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="VIDEO_QUEUE!A1:M5000").execute()
+    res = _kch_sheets_get_retry(sheets, SHEET_ID, "VIDEO_QUEUE!A1:M5000")
     done_ids, done_kys = set(), set()
     yt_long_by_ky: dict[str, str] = {}
     today_vn = datetime.now(VN_TZ).strftime("%Y-%m-%d")

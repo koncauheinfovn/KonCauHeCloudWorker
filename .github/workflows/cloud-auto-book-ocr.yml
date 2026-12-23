@@ -51,7 +51,7 @@ jobs:
           python3 scripts/cloud_auto_book_ocr.py --out-dir data/books --max-new-per-run "$MAX_N" $FORCE_FLAG
       - name: Validate K'Ho SIL & Export JSON + TXT (Preserve Approved Docs)
         run: |
-          python3 -c "import kho_ocr_engine, kho_orthography_validator, kho_text_preserver, kho_ocr_evaluator; print('KHO_SIL_V5_MODULES_OK')"
+          PYTHONPATH=".:scripts:${PYTHONPATH:-}" python3 -c "import kho_ocr_engine, kho_orthography_validator, kho_text_preserver, kho_ocr_evaluator; print('KHO_SIL_V5_MODULES_OK')"
       - name: Sync to docs/data/books and commit
         run: |
           mkdir -p docs/data/books/full
