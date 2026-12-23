@@ -54,6 +54,7 @@ jobs:
           from googleapiclient.http import MediaIoBaseUpload
 
           QUEUE_FOLDER = "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
+          LIVE_PROGRESS_ID = "1wHRzr6lgzHl6MMRcErWeBanHfnAUhJqX"
           out_path = os.environ["GITHUB_OUTPUT"]
 
           def write_out(kv):
@@ -77,6 +78,13 @@ jobs:
                   return json.loads(raw_bytes.decode("utf-8"))
               return None
 
+          def update_live_progress(drv, prog_dict):
+              media = MediaIoBaseUpload(
+                  io.BytesIO(json.dumps(prog_dict, ensure_ascii=False, indent=2).encode("utf-8")),
+                  mimetype="application/json",
+              )
+              drv.files().update(fileId=LIVE_PROGRESS_ID, media_body=media, fields="id").execute()
+
           input_ky = os.environ.get("INPUT_KY", "0").strip()
           tok_info = load_tok()
           if not tok_info:
@@ -88,6 +96,20 @@ jobs:
           if creds.expired and creds.refresh_token:
               creds.refresh(Request())
           drv = build("drive", "v3", credentials=creds, cache_discovery=False)
+
+          # Sync any newer Gemini-created LIVE_PIPELINE_PROGRESS.json into the pinned LIVE_PROGRESS_ID
+          try:
+              pq = f"'{QUEUE_FOLDER}' in parents and name = 'LIVE_PIPELINE_PROGRESS.json' and trashed = false"
+              pres = drv.files().list(q=pq, orderBy="modifiedTime desc", pageSize=5, fields="files(id,modifiedTime)").execute()
+              pfiles = pres.get("files", [])
+              if pfiles and pfiles[0]["id"] != LIVE_PROGRESS_ID:
+                  newest_raw = drv.files().get_media(fileId=pfiles[0]["id"]).execute().decode("utf-8", errors="ignore")
+                  newest_data = json.loads(newest_raw)
+                  update_live_progress(drv, newest_data)
+                  drv.files().update(fileId=pfiles[0]["id"], body={"trashed": True}).execute()
+                  print(f"[AUTO-QUEUE] Synced newer Gemini progress into pinned LIVE_PROGRESS_ID.")
+          except Exception as exc:
+              print(f"[AUTO-QUEUE] Progress sync note: {exc}")
 
           q = f"'{QUEUE_FOLDER}' in parents and name contains 'RENDER_NOW_' and name contains '.json' and trashed = false"
           res = drv.files().list(q=q, orderBy="modifiedTime desc", pageSize=15, fields="files(id,name,modifiedTime)").execute()
@@ -146,8 +168,7 @@ jobs:
                       "mxh": {"label": "MXH", "state": "PENDING", "percent": 0, "yt_done": False, "fb_done": False, "detail": "Chờ ghép xong để tự động xuất bản 6 đích."}
                   }
               }
-              media = MediaIoBaseUpload(io.BytesIO(json.dumps(prog, ensure_ascii=False, indent=2).encode("utf-8")), mimetype="application/json")
-              drv.files().create(body={"name": "LIVE_PIPELINE_PROGRESS.json", "parents": [QUEUE_FOLDER]}, media_body=media, fields="id").execute()
+              update_live_progress(drv, prog)
               write_out({
                   "has_job": "true",
                   "ky": ky_num,
@@ -243,7 +264,7 @@ jobs:
           from googleapiclient.discovery import build
           from googleapiclient.http import MediaIoBaseUpload
 
-          QUEUE_FOLDER = "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
+          LIVE_PROGRESS_ID = "1wHRzr6lgzHl6MMRcErWeBanHfnAUhJqX"
           def load_tok():
               for k in ("GDRIVE_TOKEN_JSON", "GOOGLE_DRIVE_TOKEN_JSON"):
                   raw = (os.environ.get(k) or "").strip()
@@ -302,6 +323,6 @@ jobs:
               }
           }
           media = MediaIoBaseUpload(io.BytesIO(json.dumps(prog, ensure_ascii=False, indent=2).encode("utf-8")), mimetype="application/json")
-          drv.files().create(body={"name": "LIVE_PIPELINE_PROGRESS.json", "parents": [QUEUE_FOLDER]}, media_body=media, fields="id").execute()
-          print(f"[AUTO-QUEUE] Synced 100% COMPLETED for Kỳ {ky_num} to LIVE_PIPELINE_PROGRESS.json")
+          drv.files().update(fileId=LIVE_PROGRESS_ID, media_body=media, fields="id").execute()
+          print(f"[AUTO-QUEUE] Updated pinned LIVE_PROGRESS_ID to 100% COMPLETED for Kỳ {ky_num}")
           PYEOF
