@@ -400,6 +400,60 @@ def parse_post(raw: str, fallback: str) -> tuple[str, str, list[str]]:
             tags_list.append(h)
     return title[:100], desc, tags_list[:25]
 
+
+# === KCH_SOCIAL_HISTORY_CLEANUP_V2_START ===
+def _kch_load_pub_hist(drive):
+    try:
+        q = "'1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH' in parents and name='PUBLISHED_HISTORY.json' and trashed=false"
+        fs = drive.files().list(q=q, fields="files(id)").execute().get("files", [])
+        if fs:
+            fid = fs[0]["id"]
+            return fid, json.loads(drive.files().get_media(fileId=fid).execute().decode("utf-8"))
+    except Exception as e:
+        log.warning("Khong doc duoc PUBLISHED_HISTORY.json: %s", e)
+    return None, {"published_kys": [1, 2, 3, 4, 5], "published_stems": [], "records": []}
+
+def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
+    try:
+        from googleapiclient.http import MediaInMemoryUpload
+        fid, data = _kch_load_pub_hist(drive)
+        m_ky = re.search(r"(?:ky|ep0*)(\d+)", str(stem or ""), re.I)
+        ky_num = int(m_ky.group(1)) if (m_ky and not str(stem or "").startswith("RN_")) else None
+        kys = set(int(x) for x in (data.get("published_kys") or []))
+        if ky_num and ky_num >= 1:
+            kys.add(ky_num)
+        data["published_kys"] = sorted(kys)
+        stems = list(data.get("published_stems") or [])
+        if stem and stem not in stems:
+            stems.append(stem)
+        data["published_stems"] = stems[-500:]
+        recs = list(data.get("records") or [])
+        recs.append({"ky": ky_num, "stem": stem, "file_id": file_id, "platform": platform, "url": url, "at": datetime.now().isoformat()})
+        data["records"] = recs[-500:]
+        data["updated_at_vn"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
+        if fid:
+            drive.files().update(fileId=fid, media_body=media).execute()
+        else:
+            drive.files().create(body={"name": "PUBLISHED_HISTORY.json", "parents": ["1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"]}, media_body=media).execute()
+        if file_id and url and "DUPLICATE" not in str(url):
+            try:
+                drive.files().update(fileId=file_id, body={"trashed": True}).execute()
+                log.info("[AUTO-CLEAN DRIVE] Da xoa MP4 da xuat ban: %s (%s)", stem, file_id)
+            except Exception as ce:
+                log.warning("[AUTO-CLEAN WARN] %s", ce)
+            if stem:
+                safe_stem = stem.replace("'", "\'")
+                txts = drive.files().list(q=f"name = '{safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
+                for tf in txts:
+                    try:
+                        drive.files().update(fileId=tf["id"], body={"trashed": True}).execute()
+                    except Exception:
+                        pass
+    except Exception as e:
+        log.warning("Auto-record/cleanup warn: %s", e)
+# === KCH_SOCIAL_HISTORY_CLEANUP_V2_END ===
+
 def get_published_ids(sheets) -> set[str]:
     """Đọc danh sách file_id đã đăng từ VIDEO_QUEUE để GitHub Actions không bao giờ đăng trùng."""
     res = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="VIDEO_QUEUE!A1:M5000").execute()
@@ -560,6 +614,8 @@ def log_queue(sheets, file_id: str, stem: str, platform: str, url: str):
         valueInputOption="USER_ENTERED",
         body={"values": [[now_vn, now_vn, stem, platform, url, "", "Published", url, "", "", "", "", f"DRIVE_ID:{file_id}"]]},
     ).execute()
+    if globals().get("_KCH_ACTIVE_DRIVE") and url and "DUPLICATE" not in str(url):
+        _kch_record_and_cleanup_published(globals()["_KCH_ACTIVE_DRIVE"], file_id, stem, platform, url)
 
 
 # KONCAUHE_YT_SHORTS_H1_START
@@ -888,7 +944,11 @@ def main():
     pub_flags   = load_publish_flags(drive)
     log.info("Cấu hình xuất bản: YouTube 16:9=%s | YouTube Shorts 9:16=%s | FB IDs=%s",
              pub_flags["yt_long"], pub_flags["yt_shorts"], sorted(pub_flags["fb_ids"]) if pub_flags["fb_ids"] is not None else "ALL")
+    globals()['_KCH_ACTIVE_DRIVE'] = drive
     done_ids    = get_published_ids(sheets)
+    _hist_fid, _hist_obj = _kch_load_pub_hist(drive)
+    _hist_locked_kys = set(int(x) for x in (_hist_obj.get('published_kys') or []))
+    log.info('[HISTORY-LOCK] Locked published_kys=%s', sorted(_hist_locked_kys))
     done_shorts_ids, done_shorts_kys, yt_long_by_ky, shorts_today = get_shorts_tracking(sheets)
     yt_files    = list_folder(drive, FOLDER_YT_16X9)
     fb_files    = list_folder(drive, FOLDER_FB_9X16)
@@ -915,6 +975,9 @@ def main():
             log.warning("[DEDUPE-YT] Bỏ qua kiểm tra danh sách video gần nhất do lỗi API/quota: %s", _chk_err)
         # 1. YOUTUBE 16:9
         for vf in (yt_files if pub_flags["yt_long"] else []):
+            if (not str(vf.get("name","")).startswith("RN_")) and (lambda _m: bool(_m) and int(_m.group(1)) in _hist_locked_kys)(re.search(r"(?:ky|ep0*)(\d+)", str(vf.get("name","")), re.I)):
+                log.info("[HISTORY-LOCK SKIP] Bo qua %s vi Ky da xuat ban", vf.get("name"))
+                continue
             if vf["id"] in done_ids:
                 continue
             stem = Path(vf["name"]).stem
@@ -1022,6 +1085,9 @@ def main():
 
         # 2. FACEBOOK 9:16 (2 trang)
         for vf in fb_files:
+            if (not str(vf.get("name","")).startswith("RN_")) and (lambda _m: bool(_m) and int(_m.group(1)) in _hist_locked_kys)(re.search(r"(?:ky|ep0*)(\d+)", str(vf.get("name","")), re.I)):
+                log.info("[HISTORY-LOCK SKIP] Bo qua %s vi Ky da xuat ban", vf.get("name"))
+                continue
             if vf["id"] in done_ids:
                 continue
             stem = Path(vf["name"]).stem
