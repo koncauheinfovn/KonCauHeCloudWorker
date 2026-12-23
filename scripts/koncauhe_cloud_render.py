@@ -439,7 +439,13 @@ def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
         ).execute()
         files = res.get("files", []) or []
         pat = re.compile(rf"^RENDER_NOW_KY{target_ky:02d}.*\.json$", re.IGNORECASE)
-        matched = next((f for f in files if pat.match(str(f.get("name") or ""))), None)
+        env_qfid = os.environ.get("QUEUE_FILE_ID", "").strip()
+        env_qfname = os.environ.get("QUEUE_FILE_NAME", "").strip()
+        if env_qfid:
+            matched = {"id": env_qfid, "name": env_qfname or f"RENDER_NOW_QUEUE_{target_ky:02d}.json"}
+            print(f"[DRAFT CHECK] Su dung truc tiep QUEUE_FILE_ID tu workflow: {matched['name']} ({env_qfid})", flush=True)
+        else:
+            matched = next((f for f in files if pat.match(str(f.get("name") or ""))), None)
         if not matched:
             print(f"[DRAFT CHECK] Khong tim thay tep {prefix}*.json tren Drive; chuyen sang nhanh OCR PDF.")
             return None, None, None
