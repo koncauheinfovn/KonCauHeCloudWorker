@@ -116,7 +116,11 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 import requests
 from PIL import Image
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    def load_dotenv(*args, **kwargs):
+        return False
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
