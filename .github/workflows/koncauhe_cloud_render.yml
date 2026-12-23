@@ -79,7 +79,7 @@ jobs:
       - run: |
           git config user.name "KONCAUHE Cloud Render"
           git config user.email "bot@koncauhe.info.vn"
-          cp -r data/* docs/data/
+          mkdir -p docs/data && cp -r data/* docs/data/
           python3 scripts/koncauhe_notify.py --title "Hoàn tất Cloud Render Video 16:9 & 9:16" --message "Workflow koncauhe_cloud_render.yml đã hoàn tất và đồng bộ lên GitHub Pages." --level success
           echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
           echo "[PUBLIC_PRIVACY_LOCK] Skip git write-back"
