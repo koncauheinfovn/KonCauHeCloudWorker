@@ -491,14 +491,14 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
         if logo_path:
             inputs += ["-i", logo_path]
             vf = (
-                f"[0:v]scale={w*2}:{h*2}:force_original_aspect_ratio=increase,crop={w*2}:{h*2},{zp},"
+                f"[0:v]scale={int(w*1.12)}:{int(h*1.12)}:force_original_aspect_ratio=increase,crop={int(w*1.12)}:{int(h*1.12)},{zp},"
                 f"fade=t=in:st=0:d=0.55,fade=t=out:st={fade_out_v:.3f}:d=0.55,format=yuv420p[bg];"
                 f"[2:v]scale={lg_size}:-1,format=rgba[lg];"
                 f"[bg][lg]overlay={lg_x}:{lg_y}:format=auto,format=yuv420p[vout]"
             )
         else:
             vf = (
-                f"[0:v]scale={w*2}:{h*2}:force_original_aspect_ratio=increase,crop={w*2}:{h*2},{zp},"
+                f"[0:v]scale={int(w*1.12)}:{int(h*1.12)}:force_original_aspect_ratio=increase,crop={int(w*1.12)}:{int(h*1.12)},{zp},"
                 f"fade=t=in:st=0:d=0.55,fade=t=out:st={fade_out_v:.3f}:d=0.55,format=yuv420p[vout]"
             )
 
@@ -515,7 +515,7 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
             "ffmpeg", "-y", *inputs,
             "-filter_complex", f"{vf};{af}",
             "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30",
             "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
             str(clip_mkv)
         ], check=True, capture_output=True)
@@ -564,7 +564,7 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
             "ffmpeg", "-y", "-i", intro,
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
             "-af", "aresample=48000,aformat=channel_layouts=stereo",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30",
             "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
             str(ip)
         ], check=True, capture_output=True)
@@ -578,7 +578,7 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
             "ffmpeg", "-y", "-i", outro,
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
             "-af", "aresample=48000,aformat=channel_layouts=stereo",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30",
             "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
             str(op)
         ], check=True, capture_output=True)
