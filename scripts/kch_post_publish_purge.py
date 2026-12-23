@@ -116,3 +116,62 @@ def purge_all_3_tiers_keep_post_id_only(drive_service, job_payload, published_id
         "local_deleted": local_deleted,
         "purged_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+def sweep_after_publish_from_env():
+    """Chạy tự động ở bước cuối GitHub Actions sau khi upload MXH thành công: dọn sạch Drive + GitHub, chỉ giữ mã ID bài đăng."""
+    import base64
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+
+    token_b64 = os.environ.get("GOOGLE_TOKEN_B64") or os.environ.get("GDRIVE_TOKEN_B64") or ""
+    token_json = os.environ.get("GOOGLE_TOKEN_JSON") or ""
+    drive_service = None
+    try:
+        if token_b64:
+            info = json.loads(base64.b64decode(token_b64).decode("utf-8"))
+            drive_service = build("drive", "v3", credentials=Credentials.from_authorized_user_info(info))
+        elif token_json:
+            info = json.loads(token_json)
+            drive_service = build("drive", "v3", credentials=Credentials.from_authorized_user_info(info))
+        elif os.path.isfile("token_drive_sheets.json"):
+            drive_service = build("drive", "v3", credentials=Credentials.from_authorized_user_file("token_drive_sheets.json"))
+    except Exception as e:
+        print("[PURGE_WARN] Drive auth skipped:", e)
+
+    deleted_drive = 0
+    if drive_service:
+        # 1. Xóa toàn bộ DONE_RENDER_NOW_*.json trong thư mục hàng đợi (giữ nguyên tệp hệ thống)
+        q_queue = "'1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH' in parents and name contains 'DONE_' and trashed = false"
+        for it in drive_service.files().list(q=q_queue, fields="files(id,name)").execute().get("files", []):
+            if _del_drive(drive_service, it["id"]):
+                deleted_drive += 1
+        # 2. Xóa các tệp MP4 đã có mã đăng trong PUBLISHED_HISTORY.json
+        try:
+            raw = drive_service.files().get_media(fileId="1FIL6eTEhbB3SsWxvRsRZ2JmToVpAoItx").execute()
+            hist = json.loads(raw.decode("utf-8", "ignore"))
+            for rec in hist.get("records", []):
+                if rec.get("url") and rec.get("file_id") and not rec.get("purged"):
+                    if _del_drive(drive_service, rec["file_id"]):
+                        deleted_drive += 1
+                        rec["purged"] = True
+            # 3. Xóa thư mục tài nguyên tạm RN_*_Assets đã xử lý
+            q_assets = "'1pHJdbtxP-rzaxkrsE25RgJDAwOPEkgQC' in parents and name contains '_Assets' and trashed = false"
+            for fol in drive_service.files().list(q=q_assets, fields="files(id,name)").execute().get("files", []):
+                if _del_drive(drive_service, fol["id"]):
+                    deleted_drive += 1
+            # 4. Xóa phân mảnh 6MB trong 00_Video_Chunks
+            q_chunks = "'1n1Emf_aw2NY3SF1g1nwm4_Jr1BBHK5sD' in parents and trashed = false"
+            for ch in drive_service.files().list(q=q_chunks, fields="files(id,name)").execute().get("files", []):
+                if _del_drive(drive_service, ch["id"]):
+                    deleted_drive += 1
+        except Exception as e:
+            print("[PURGE_WARN] History sweep:", e)
+
+    gh_deleted = _purge_github_artifacts_and_caches(
+        os.environ.get("GITHUB_REPOSITORY", ""),
+        os.environ.get("GITHUB_TOKEN", ""),
+    )
+    print(f"[3TIER_PURGE_DONE] drive_deleted={deleted_drive} github_artifacts_caches_deleted={gh_deleted}")
+
+if __name__ == "__main__":
+    sweep_after_publish_from_env()

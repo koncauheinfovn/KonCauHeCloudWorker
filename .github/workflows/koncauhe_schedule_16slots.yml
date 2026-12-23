@@ -145,3 +145,8 @@ jobs:
           FB_TOKEN_DADONG: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
         run: |
           python3 github_drive_to_social.py
+
+      - name: 3-Tier Post-Publish Purge (Keep Post IDs Only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/kch_post_publish_purge.py || true

@@ -328,3 +328,8 @@ jobs:
           drv.files().update(fileId=LIVE_PROGRESS_ID, media_body=media, fields="id").execute()
           print(f"[AUTO-QUEUE] Updated pinned LIVE_PROGRESS_ID to 100% COMPLETED for Kỳ {ky_num}")
           PYEOF
+
+      - name: 3-Tier Post-Publish Purge (Keep Post IDs Only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/kch_post_publish_purge.py || true
