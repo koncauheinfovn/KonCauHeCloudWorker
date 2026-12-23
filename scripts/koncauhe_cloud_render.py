@@ -701,6 +701,10 @@ def main():
                 "text": _st,
                 "prompt_16x9": str(_sc.get("prompt_16x9") or _sc.get("image_prompt") or _base_p),
                 "prompt_9x16": str(_sc.get("prompt_9x16") or _sc.get("image_prompt") or _base_p),
+                "audio_drive_id": str(_sc.get("audio_drive_id") or "").strip(),
+                "image_drive_id": str(_sc.get("image_drive_id") or "").strip(),
+                "image_9x16_drive_id": str(_sc.get("image_9x16_drive_id") or "").strip(),
+                "voice_name": str(_sc.get("voice_name") or "Orus").strip(),
             })
         _nxt_tts = str(_d_st.get("stage_C_next_episode_tts") or "").strip()
         if _nxt_tts:
@@ -724,16 +728,48 @@ def main():
     _ok_img_16 = 0
     _ok_img_9 = 0
 
+    # KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1
+    def _kch_dl_prebuilt(drv_svc, fid, dest_path):
+        fid = str(fid or "").strip()
+        if not fid:
+            return False
+        try:
+            import io as _io_mod
+            from googleapiclient.http import MediaIoBaseDownload as _MIDL
+            req = drv_svc.files().get_media(fileId=fid)
+            with _io_mod.FileIO(str(dest_path), "wb") as fh:
+                dl = _MIDL(fh, req)
+                done = False
+                while not done:
+                    _, done = dl.next_chunk()
+            return os.path.exists(str(dest_path)) and os.path.getsize(str(dest_path)) > 1000
+        except Exception as _ex_dl:
+            print(f"[PREBUILT-DL WARN] fid={fid}: {_ex_dl}")
+            return False
+
     for _i, _sc in enumerate(_pro_scenes, 1):
         _wav = Path(_scene_dir) / f"scene_{_i:02d}.wav"
-        _tts_text = preprocess_koho_tts(_sc["text"])
-        _ok_t = _pro_tts(_tts_text, _wav, _gemini_key, voice_name="Orus")
+        _ok_t = False
+        if _sc.get("audio_drive_id"):
+            _ok_t = _kch_dl_prebuilt(drive, _sc["audio_drive_id"], _wav)
+            if _ok_t:
+                print(f"[FFMPEG-ONLY] Scene {_i}: dung WAV co san tu Gemini Drive ({_sc['audio_drive_id']})")
+        if not _ok_t:
+            _tts_text = preprocess_koho_tts(_sc["text"])
+            _ok_t = _pro_tts(_tts_text, _wav, _gemini_key, voice_name=str(_sc.get("voice_name") or "Orus"))
         if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
             raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus failed at scene {_i} — aborting to prevent robotic gTTS fallback!")
 
         if args.aspect in ("both", "16:9"):
             _img16 = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
-            if _pro_img(_sc["prompt_16x9"], _img16, _gemini_key, aspect="16:9", seed=100 + target_ky * 31 + _i):
+            _got16 = False
+            if _sc.get("image_drive_id"):
+                _got16 = _kch_dl_prebuilt(drive, _sc["image_drive_id"], _img16)
+                if _got16:
+                    print(f"[FFMPEG-ONLY] Scene {_i}: dung anh 16:9 co san tu Gemini Drive")
+            if not _got16:
+                _got16 = _pro_img(_sc["prompt_16x9"], _img16, _gemini_key, aspect="16:9", seed=100 + target_ky * 31 + _i)
+            if _got16:
                 _ok_img_16 += 1
             _items_16.append({"audio": _wav, "image": _img16, "text": _sc["text"]})
 
@@ -741,7 +777,11 @@ def main():
             _img9 = Path(_scene_dir) / f"scene_{_i:02d}_9x16.png"
             _img16_ref = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
             _got9 = False
-            if _img16_ref.exists() and _img16_ref.stat().st_size > 15000:
+            if _sc.get("image_9x16_drive_id"):
+                _got9 = _kch_dl_prebuilt(drive, _sc["image_9x16_drive_id"], _img9)
+                if _got9:
+                    print(f"[FFMPEG-ONLY] Scene {_i}: dung anh 9:16 co san tu Gemini Drive")
+            if not _got9 and _img16_ref.exists() and _img16_ref.stat().st_size > 15000:
                 try:
                     from scripts.koncauhe_pro_engine import _smart_crop_image as _sc_crop
                     _got9 = _sc_crop(_img16_ref, _img9, target_aspect="9:16")
@@ -779,14 +819,20 @@ def main():
     # Smart AI Dual-Channel Professional Posts (YouTube SEO 16:9 + Facebook 9:16)
     _next_entry = next((e for e in book.get("toc_entries", []) if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky + 1), None)
     _next_title = str(_next_entry.get("name") or "") if _next_entry else "Kỳ tiếp theo"
-    _dual = _pro_posts(target_ky, book["book_title"], entry["name"], full_script, _next_title, _gemini_key)
-    if isinstance(_dual, dict):
-        _yt_post = str(_dual.get("yt_post") or _dual.get("youtube") or "").strip()
-        _fb_post = str(_dual.get("fb_post") or _dual.get("facebook") or "").strip()
-    elif isinstance(_dual, (tuple, list)) and len(_dual) >= 2:
-        _yt_post, _fb_post = str(_dual[0]).strip(), str(_dual[1]).strip()
+    _pre_yt = str((_d_st.get("yt_post_text") if isinstance(locals().get("_d_st"), dict) else "") or "").strip()
+    _pre_fb = str((_d_st.get("fb_post_text") if isinstance(locals().get("_d_st"), dict) else "") or "").strip()
+    if _pre_yt and _pre_fb:
+        _yt_post, _fb_post = _pre_yt, _pre_fb
+        print(f"[FFMPEG-ONLY] Dung bai dang 7 phan co san tu Gemini (0 API call)")
     else:
-        _yt_post = _fb_post = str(_dual).strip()
+        _dual = _pro_posts(target_ky, book["book_title"], entry["name"], full_script, _next_title, _gemini_key)
+        if isinstance(_dual, dict):
+            _yt_post = str(_dual.get("yt_post") or _dual.get("youtube") or "").strip()
+            _fb_post = str(_dual.get("fb_post") or _dual.get("facebook") or "").strip()
+        elif isinstance(_dual, (tuple, list)) and len(_dual) >= 2:
+            _yt_post, _fb_post = str(_dual[0]).strip(), str(_dual[1]).strip()
+        else:
+            _yt_post = _fb_post = str(_dual).strip()
 
     post_16_txt = os.path.join(work, f"{base_name}_16x9.txt")
     post_9_txt  = os.path.join(work, f"{base_name}_9x16.txt")
