@@ -104,3 +104,23 @@ def ensure_youtube_playlist(youtube, playlist_title: str, video_id: str):
         },
     ).execute()
     return pl_id
+
+
+# KCH_STRICT_7PART_ENFORCER_HOOK
+try:
+    from scripts.post_format_enforcer import enforce_post_content as _kch_enforce_post
+except Exception:
+    _kch_enforce_post = None
+
+
+def kch_finalize_social_post(title, description, platform="youtube", prev_chapter="", next_chapter="", summary_hint=""):
+    if _kch_enforce_post is not None:
+        return _kch_enforce_post(
+            title=title,
+            description=description,
+            platform=platform,
+            prev_chapter=prev_chapter,
+            next_chapter=next_chapter,
+            summary_hint=summary_hint,
+        )
+    return title, description

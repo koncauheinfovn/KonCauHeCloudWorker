@@ -1,143 +1,121 @@
-# -*- coding: utf-8 -*-
-"""KONCAUHE STUDIO — Standard 6-Part Post Enforcer (Facebook Post & YouTube Post)."""
-from __future__ import annotations
+#!/usr/bin/env python3
+"""KONCAUHE Strict 7-Part Post Format Enforcer (YouTube 16:9 & Facebook 9:16)."""
 import re
-import unicodedata
-from typing import List, Tuple
 
-MOJIBAKE_RE = re.compile(r"(?:ðŸ|Ã[\x80-\xbf]|Â[\x80-\xbf]|â€|ï¸|\ufffd)")
-EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF\u2B50\u2728\u2764]")
-HASHTAG_RE = re.compile(r"#[^\s#]{2,}")
+BLESSING_LINE = (
+    "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm — "
+    "Xin Đấng Emmanuel luôn ở cùng quý khán thính giả."
+)
+
+OFFICIAL_CHANNELS_BLOCK = (
+    "🌐 Hệ thống kênh phát chính thức của KONCAUHE:\n"
+    "• Website: https://koncauhe.info.vn\n"
+    "• YouTube chính & YouTube Giữa Đại Ngàn: @koncauhechannel\n"
+    "• Fanpage Facebook: Kon Cau He & DÀ DỜNG"
+)
+
+YT_HASHTAGS = (
+    "#KonCauHe #VanHoaTayNguyen #NguoiKHo #SachNoiHay #SachNoiVanHoa "
+    "#GiuGinBanSac #VanHoaVietNam #DaiNganTayNguyen #KeChuyenDemKhuya #AudioBookVN\n"
+    "#IndigenousCulture #CentralHighlandsVietnam #KHoHeritage #VietnameseStorytelling "
+    "#AudiobookSeries #CulturalHeritage #WorldCultures #Storytelling"
+)
+
+FB_HASHTAGS = (
+    "#KonCauHe #DaDong #VanHoaKHo #TayNguyen #SachNoi #AudioStory "
+    "#VanHoaBanDia #KyUcChaOng #VanHoaVietNam #KeChuyenVanHoa\n"
+    "#IndigenousHeritage #CentralHighlands #VietnamCulture #Storytelling "
+    "#AudioStorytelling #CulturalPreservation #WorldHeritage"
+)
 
 FORBIDDEN_REPLACEMENTS = [
+    (re.compile(r"\b(dân tộc thiểu số|dân tộc ít người|người dân tộc)\b", re.IGNORECASE), "người bản địa"),
+    (re.compile(r"\bđồng bào\b", re.IGNORECASE), "người bản xứ"),
     (re.compile(r"\bđộc giả\b", re.IGNORECASE), "quý khán thính giả"),
-    (re.compile(r"\bđồng bào\b", re.IGNORECASE), "người bản địa"),
-    (re.compile(r"\bdân tộc thiểu số\b", re.IGNORECASE), "người bản địa"),
-]
-
-DEFAULT_OPENING_HASHTAGS = ["#KonCauHe", "#AudioStory", "#VanHoaTayNguyen"]
-DEFAULT_VIRAL_HASHTAGS = [
-    "#KonCauHeInfoVN", "#SachNoiVanHoa", "#KHoTayNguyen",
-    "#KeChuyenDaiNgan", "#DiSanVanHoa", "#PodcastVietNam", "#NgheSachMoiNgay",
+    (re.compile(r"\bthầy\b", re.IGNORECASE), "tác giả"),
 ]
 
 
-def sanitize_utf8_emoji(text: str) -> str:
-    if not text:
-        return ""
-    s = str(text)
-    if MOJIBAKE_RE.search(s):
-        try:
-            repaired = s.encode("latin1").decode("utf-8")
-            if not MOJIBAKE_RE.search(repaired):
-                s = repaired
-        except Exception:
-            pass
-    return unicodedata.normalize("NFC", s).strip()
+def sanitize_forbidden(text: str) -> str:
+    cleaned = text or ""
+    for pattern, repl in FORBIDDEN_REPLACEMENTS:
+        cleaned = pattern.sub(repl, cleaned)
+    cleaned = re.sub(r"(?i)^\s*hashtag\s*đề\s*xuất\s*:\s*", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"(?i)^\s*tiêu\s*đề\s*:\s*", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"https?://(www\.)?google\.com/url\?[^\s]+", "https://koncauhe.info.vn", cleaned)
+    return cleaned.strip()
 
 
-def enforce_channel_vocabulary(text: str) -> str:
-    s = sanitize_utf8_emoji(text)
-    for pat, repl in FORBIDDEN_REPLACEMENTS:
-        s = pat.sub(repl, s)
-    return s
+def clean_youtube_title(raw_title: str, max_len: int = 98) -> str:
+    title = sanitize_forbidden(raw_title or "")
+    title = re.sub(r"\s+", " ", title).strip()
+    title = re.sub(r"\s*[\|\-—:]+\s*(KONCAUHE)?\s*$", "", title, flags=re.IGNORECASE).strip()
+    if len(title) <= max_len:
+        return title
+    cut = title[:max_len].rsplit(" ", 1)[0].rstrip(" |—-:,;(")
+    if "(" in cut and ")" not in cut:
+        cut = cut.rsplit("(", 1)[0].rstrip(" |—-:,;")
+    return cut
 
 
-def _normalize_tags(tags: List[str], fallback: List[str], limit: int = 8) -> str:
-    out, seen = [], set()
-    for t in (tags or fallback):
-        t = sanitize_utf8_emoji(t).replace(" ", "")
-        if not t:
-            continue
-        if not t.startswith("#"):
-            t = "#" + t
-        if t.lower() not in seen:
-            seen.add(t.lower())
-            out.append(t)
-        if len(out) >= limit:
-            break
-    return " ".join(out)
+def is_complete_post(body: str) -> bool:
+    if not body or len(body.strip()) < 400:
+        return False
+    checks = [
+        "koncauhe.info.vn" in body.lower(),
+        "@koncauhechannel" in body.lower(),
+        "git kah tơngai" in body.lower(),
+        "#" in body,
+    ]
+    return all(checks)
 
 
-def ensure_emoji_title(title: str, episode_label: str = "") -> str:
-    t = enforce_channel_vocabulary(title)
-    if episode_label:
-        ep = sanitize_utf8_emoji(episode_label)
-        if ep.lower() not in t.lower():
-            t = f"{ep} | {t}"
-    if not EMOJI_RE.search(t):
-        t = f"📖✨ {t}"
-    return t
-
-
-def build_standard_post(
-    platform: str,
+def enforce_post_content(
     title: str,
-    summary: str,
-    cta: str = "",
-    next_episode: str = "",
-    opening_hashtags: List[str] | None = None,
-    viral_hashtags: List[str] | None = None,
-    episode_label: str = "",
-) -> str:
-    p = (platform or "facebook").strip().lower()
-    open_tags = _normalize_tags(opening_hashtags or [], DEFAULT_OPENING_HASHTAGS, limit=5)
-    viral_tags = _normalize_tags(viral_hashtags or [], DEFAULT_VIRAL_HASHTAGS, limit=10)
-    clean_title = ensure_emoji_title(title, episode_label=episode_label)
-    clean_summary = enforce_channel_vocabulary(summary)
-    clean_cta = enforce_channel_vocabulary(
-        cta or "👉 Quý khán thính giả hãy nhấn Đăng ký kênh, Thích, Chia sẻ và để lại cảm nhận bên dưới để cùng lan tỏa giá trị văn hóa cùng KONCAUHE.INFO.VN!"
+    description: str,
+    platform: str = "youtube",
+    prev_chapter: str = "",
+    next_chapter: str = "",
+    summary_hint: str = "",
+) -> tuple:
+    safe_title = clean_youtube_title(title, max_len=98 if platform == "youtube" else 140)
+    body = sanitize_forbidden(description or "")
+
+    if is_complete_post(body):
+        return safe_title, body
+
+    intro_extra = sanitize_forbidden(summary_hint) if summary_hint else (
+        "Mời quý khán thính giả cùng lắng nghe trọn vẹn nội dung kỳ phát sóng lần này để cảm nhận "
+        "chiều sâu văn hóa, ký ức cha ông và những giá trị tinh thần bền bỉ của người bản địa Tây Nguyên."
     )
-    clean_next = enforce_channel_vocabulary(
-        next_episode or "⏭️ Đón nghe kỳ tiếp theo để tiếp tục hành trình khám phá những trang tư liệu quý giá!"
+    prev_line = f"Tiếp nối mạch nội dung từ kỳ trước ({sanitize_forbidden(prev_chapter)}), " if prev_chapter else ""
+    next_line = (
+        f"⏭️ Đón nghe kỳ tiếp theo: **{sanitize_forbidden(next_chapter)}** để tiếp tục hành trình khám phá."
+        if next_chapter
+        else "⏭️ Quý khán thính giả hãy đón chờ kỳ phát sóng tiếp theo trong chuỗi chương trình của KONCAUHE."
     )
-    if not clean_summary:
-        raise ValueError("Thieu noi dung tom tat gioi thieu.")
-    core = (
-        f"{open_tags}\n\n"
-        f"{clean_title}\n\n"
-        f"📌 Giới thiệu nội dung:\n{clean_summary}\n\n"
-        f"💬 Lời mời gọi:\n{clean_cta}\n\n"
-        f"🔔 Đón xem kỳ sau:\n{clean_next}\n\n"
-        f"{viral_tags}"
-    )
-    body = f"{clean_title}\n\n{core}" if p in ("youtube", "yt") else core
-    ok, errs = validate_post_structure(body, platform=p)
-    if not ok:
-        raise ValueError("Post khong dat chuan 6 phan: " + "; ".join(errs))
-    return body
 
+    if platform.lower() == "facebook":
+        rebuilt = (
+            f"{safe_title}\n\n"
+            f"{prev_line}{intro_extra}\n\n"
+            f"✨ {next_line}\n\n"
+            "💬 Quý khán thính giả ấn tượng nhất với chi tiết nào trong kỳ này? Hãy bình luận cảm nhận bên dưới, "
+            "nhấn Thích, Chia sẻ và Theo dõi Fanpage để đồng hành cùng các số phát sóng mới nhất!\n\n"
+            f"{OFFICIAL_CHANNELS_BLOCK}\n\n"
+            f"{BLESSING_LINE}\n\n"
+            f"{FB_HASHTAGS}"
+        )
+    else:
+        rebuilt = (
+            f"{safe_title}\n\n"
+            f"{prev_line}{intro_extra}\n\n"
+            f"{next_line}\n\n"
+            "💬 Mời quý khán thính giả để lại bình luận chia sẻ cảm nhận, nhấn Thích (Like), Chia sẻ (Share) "
+            "và Đăng ký kênh (Subscribe) kèm chuông thông báo để không bỏ lỡ những kỳ tiếp theo.\n\n"
+            f"{OFFICIAL_CHANNELS_BLOCK}\n\n"
+            f"{BLESSING_LINE}\n\n"
+            f"{YT_HASHTAGS}"
+        )
 
-def validate_post_structure(text: str, platform: str = "facebook") -> Tuple[bool, List[str]]:
-    errors: List[str] = []
-    if not text or not text.strip():
-        return False, ["Noi dung rong"]
-    if MOJIBAKE_RE.search(text):
-        errors.append("Phat hien loi font mojibake (UTF-8 hong)")
-    for pat, repl in FORBIDDEN_REPLACEMENTS:
-        if pat.search(text):
-            errors.append(f"Chua tu cam '{pat.pattern}' -> '{repl}'")
-    blocks = [b.strip() for b in re.split(r"\n\s*\n", text.strip()) if b.strip()]
-    if len(blocks) < 6:
-        errors.append(f"Thieu cau truc 6 phan ({len(blocks)}/6)")
-    p = (platform or "facebook").strip().lower()
-    open_block = blocks[1] if (p in ("youtube", "yt") and len(blocks) >= 2) else (blocks[0] if blocks else "")
-    title_block = blocks[0] if p in ("youtube", "yt") else (blocks[1] if len(blocks) >= 2 else "")
-    viral_block = blocks[-1] if blocks else ""
-    if not HASHTAG_RE.search(open_block):
-        errors.append("Thieu Hashtags mo dau")
-    if not EMOJI_RE.search(title_block):
-        errors.append("Tieu de chua co Emoji UTF-8 sach")
-    if not HASHTAG_RE.search(viral_block):
-        errors.append("Thieu Hashtags viral cuoi bai")
-    if not any(k in text.lower() for k in ("kỳ", "tập", "tiếp theo")):
-        errors.append("Thieu muc gioi thieu ky sau")
-    return (len(errors) == 0), errors
-
-
-if __name__ == "__main__":
-    yt = build_standard_post("youtube", "Điều Cha Ông Không Thể Ngờ Tới (Phần I) — Lời ngỏ", "Tóm tắt mở đầu tác phẩm.", episode_label="Kỳ 1")
-    fb = build_standard_post("facebook", "Điều Cha Ông Không Thể Ngờ Tới (Phần I) — Lời ngỏ", "Tóm tắt mở đầu tác phẩm.", episode_label="Kỳ 1")
-    assert validate_post_structure(yt, "youtube")[0]
-    assert validate_post_structure(fb, "facebook")[0]
-    print("SELF_TEST_OK")
+    return safe_title, sanitize_forbidden(rebuilt)
