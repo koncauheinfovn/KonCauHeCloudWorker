@@ -427,6 +427,30 @@ def build_video(audio_mp3: str, title_text: str, out_mp4: str, size: str, intro:
 
 def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
     """Uu tien doc ban thao da do Gemini Pro soan & kiem dinh san tren Google Drive (RENDER_NOW_KY{ky:02d}*.json)."""
+    # === KCH_HISTORY_AND_QUEUE_GUARD_V1_START ===
+    _qfid = (os.environ.get("QUEUE_FILE_ID") or "").strip()
+    if _qfid:
+        try:
+            _raw_q = drive.files().get_media(fileId=_qfid).execute()
+            _pkg_q = json.loads(_raw_q.decode("utf-8"))
+            print(f"[QUEUE-LOCK] Loaded exact QUEUE_FILE_ID={_qfid} -> {_pkg_q.get('episode', {}).get('full_title', '')}")
+            return _pkg_q
+        except Exception as _qe:
+            raise RuntimeError(f"[QUEUE-LOCK ABORT] Khong doc duoc QUEUE_FILE_ID={_qfid} (cam fallback ve Ky 01): {_qe}")
+    if target_ky and int(target_ky) >= 1 and not _qfid:
+        try:
+            _hq = "'1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH' in parents and name='PUBLISHED_HISTORY.json' and trashed=false"
+            _hf = drive.files().list(q=_hq, fields="files(id)").execute().get("files", [])
+            if _hf:
+                _hd = json.loads(drive.files().get_media(fileId=_hf[0]["id"]).execute().decode("utf-8"))
+                if int(target_ky) in set(int(x) for x in (_hd.get("published_kys") or [])):
+                    print(f"[HISTORY-LOCK] Ky {int(target_ky):02d} DA XUAT BAN -> CHAN RENDER TRUNG!")
+                    raise SystemExit(0)
+        except SystemExit:
+            raise
+        except Exception as _he:
+            print(f"[HISTORY-LOCK WARN] {_he}")
+    # === KCH_HISTORY_AND_QUEUE_GUARD_V1_END ===
     try:
         from googleapiclient.http import MediaIoBaseDownload
         prefix = f"RENDER_NOW_KY{target_ky:02d}"
