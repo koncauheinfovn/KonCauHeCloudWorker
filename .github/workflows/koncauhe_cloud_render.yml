@@ -204,7 +204,7 @@ jobs:
           else
             sudo apt-get update -qq && sudo apt-get -o dir::cache::archives="$HOME/.apt-cache" install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie
           fi
-          pip install --cache-dir ~/.cache/pip -U -q pypdf edge-tts gTTS google-api-python-client google-auth pillow
+          pip install --cache-dir ~/.cache/pip -U -q pypdf edge-tts gTTS google-api-python-client google-auth google-auth-oauthlib google-auth-httplib2 requests python-dotenv pillow
       - name: Render Full HD 16:9 & 9:16 (FFmpeg-Only)
         if: steps.queue.outputs.has_job == 'true'
         env:
