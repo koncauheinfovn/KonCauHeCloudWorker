@@ -181,6 +181,14 @@ def _probe_duration(media_path: Path) -> float:
         return 5.0
 
 def build_scene_video_pro(scene_items, out_mp4: Path, size: str, intro: str = "", outro: str = "", bgm: str = "", logo: str = "", gong: str = ""):
+    # KCH_MISSING_IMG_FALLBACK_V1
+    if isinstance(img_paths, (list, tuple)):
+        _valid_imgs = [p for p in img_paths if p and os.path.isfile(str(p)) and os.path.getsize(str(p)) > 1000]
+        if _valid_imgs:
+            img_paths = [
+                (p if (p and os.path.isfile(str(p)) and os.path.getsize(str(p)) > 1000) else _valid_imgs[idx % len(_valid_imgs)])
+                for idx, p in enumerate(img_paths)
+            ]
     """Build Full HD video from per-scene (image_path, audio_wav, motion) synced 1-to-1 with Ken Burns motion."""
     w, h = map(int, size.split("x"))
     work = out_mp4.parent / f"work_{out_mp4.stem}"
