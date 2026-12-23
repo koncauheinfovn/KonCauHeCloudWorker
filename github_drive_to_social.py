@@ -937,6 +937,51 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
 # <<< KONCAUHE_BOOK_PLAYLIST_AND_SHORTS_V3_END <<<
 
 
+
+
+# === KCH_STEM_DEDUPE_LOCK_V1 ===
+def _kch_norm_stem(name: str) -> str:
+    s = re.sub(r"\.(mp4|txt|json)$", "", str(name or "").strip(), flags=re.I)
+    s = re.sub(r"_(16x9|9x16)$", "", s, flags=re.I)
+    return s.lower()
+
+
+def _kch_load_published_stems_from_drive(drive) -> set:
+    stems = set()
+    try:
+        res = drive.files().list(
+            q="name = 'PUBLISHED_HISTORY.json' and trashed = false",
+            fields="files(id,modifiedTime)",
+            orderBy="modifiedTime desc",
+            pageSize=5,
+        ).execute()
+        files = res.get("files", [])
+        if not files:
+            return stems
+        raw = drive.files().get_media(fileId=files[0]["id"]).execute().decode("utf-8", errors="ignore")
+        obj = json.loads(raw)
+        for st in (obj.get("published_stems") or []):
+            if st:
+                stems.add(str(st).strip().lower())
+                stems.add(_kch_norm_stem(st))
+        for rec in (obj.get("records") or []):
+            st = rec.get("stem")
+            if st:
+                stems.add(str(st).strip().lower())
+                stems.add(_kch_norm_stem(st))
+    except Exception as _e:
+        print(f"[STEM-LOCK WARN] {_e}")
+    return stems
+
+
+def _kch_is_stem_locked(filename: str, locked_stems: set) -> bool:
+    if not filename or not locked_stems:
+        return False
+    raw_stem = re.sub(r"\.(mp4|txt|json)$", "", str(filename).strip(), flags=re.I).lower()
+    base_stem = _kch_norm_stem(filename)
+    return (raw_stem in locked_stems) or (base_stem in locked_stems)
+# === END KCH_STEM_DEDUPE_LOCK_V1 ===
+
 def main():
     drive_creds = load_creds("token_drive_sheets.json", "GDRIVE_TOKEN_JSON")
     yt_creds    = load_creds("token_youtube.json", "YOUTUBE_TOKEN_JSON")
@@ -967,6 +1012,8 @@ def main():
              pub_flags["yt_long"], pub_flags["yt_shorts"], sorted(pub_flags["fb_ids"]) if pub_flags["fb_ids"] is not None else "ALL")
     globals()['_KCH_ACTIVE_DRIVE'] = drive
     done_ids    = get_published_ids(sheets)
+    _kch_locked_stems = _kch_load_published_stems_from_drive(drive)
+    logging.info(f'[STEM-LOCK] Loaded {len(_kch_locked_stems)} published stems')
     _hist_fid, _hist_obj = _kch_load_pub_hist(drive)
     _hist_locked_kys = set(int(x) for x in (_hist_obj.get('published_kys') or []))
     log.info('[HISTORY-LOCK] Locked published_kys=%s', sorted(_hist_locked_kys))

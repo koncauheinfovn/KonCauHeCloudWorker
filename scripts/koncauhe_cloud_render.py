@@ -598,6 +598,43 @@ def _kch_emergency_tts_chunked(text_str, out_wav):
         print(f"[TTS EMERGENCY espeak ERR] {_ee}")
     return False
 
+
+
+# === KCH_RENDER_STEM_LOCK_V1 ===
+def _kch_abort_if_stem_already_published(drive, candidate_names):
+    import json as _json, re as _re
+    try:
+        res = drive.files().list(
+            q="name = 'PUBLISHED_HISTORY.json' and trashed = false",
+            fields="files(id,modifiedTime)",
+            orderBy="modifiedTime desc",
+            pageSize=5,
+        ).execute()
+        files = res.get("files", [])
+        if not files:
+            return
+        raw = drive.files().get_media(fileId=files[0]["id"]).execute().decode("utf-8", errors="ignore")
+        obj = _json.loads(raw)
+        locked = set()
+        for st in (obj.get("published_stems") or []):
+            if st:
+                s = _re.sub(r"\.(mp4|txt|json)$", "", str(st).strip(), flags=_re.I)
+                locked.add(s.lower())
+                locked.add(_re.sub(r"_(16x9|9x16)$", "", s, flags=_re.I).lower())
+        for nm in (candidate_names or []):
+            if not nm:
+                continue
+            s = _re.sub(r"\.(mp4|txt|json)$", "", str(nm).strip(), flags=_re.I)
+            base = _re.sub(r"_(16x9|9x16)$", "", s, flags=_re.I).lower()
+            if s.lower() in locked or base in locked:
+                print(f"[KCH_RENDER_STEM_LOCK_V1] Video '{nm}' da xuat ban trong PUBLISHED_HISTORY.json -> CAM RENDER LAN 2!")
+                sys.exit(0)
+    except SystemExit:
+        raise
+    except Exception as _e:
+        print(f"[KCH_RENDER_STEM_LOCK_V1 WARN] {_e}")
+# === END KCH_RENDER_STEM_LOCK_V1 ===
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--book-id", default="")
