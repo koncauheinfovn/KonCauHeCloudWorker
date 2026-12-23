@@ -222,6 +222,8 @@ jobs:
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           KCH_ACTIVE_BOOK_STATE_B64: ${{ secrets.KCH_ACTIVE_BOOK_STATE_B64 }}
           KCH_TOKEN_MAIN_B64: ${{ secrets.KCH_TOKEN_MAIN_B64 }}
+          QUEUE_FILE_ID: ${{ steps.queue.outputs.queue_file_id }}
+          QUEUE_FILE_NAME: ${{ steps.queue.outputs.queue_file_name }}
         run: |
           if [ -n "$KCH_ACTIVE_BOOK_STATE_B64" ]; then mkdir -p "$(dirname 'active_book_state.json')"; echo "$KCH_ACTIVE_BOOK_STATE_B64" | base64 -d | gunzip > 'active_book_state.json'; echo '[SECRET] Restored active_book_state.json'; fi
           python3 -u scripts/koncauhe_cloud_render.py \
