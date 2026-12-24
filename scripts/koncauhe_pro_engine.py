@@ -717,3 +717,124 @@ def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
 
     _pcm_to_wav(bytes(pcm_all), out_p, rate=24000)
     return out_p.exists() and out_p.stat().st_size > 4000
+# === KCH_PRO_ENGINE_V5_PREBUILT_AUDIO_LOCK ===
+PREBUILT_AUDIO_ID_FIELDS = (
+    "audio_drive_id",
+    "voice_audio_drive_id",
+    "prebuilt_audio_drive_id",
+    "tts_audio_drive_id",
+)
+STRICT_GEMINI_AUDIO_ERROR = (
+    "STRICT_GEMINI_AUDIO_REQUIRED: Missing prebuilt audio from Drive; "
+    "GitHub TTS/edge-tts is disabled."
+)
+_kch_v4_prev_tts = generate_tts_orus_pro
+
+
+def _is_strict_gemini_audio(package=None, scene=None) -> bool:
+    for src in (scene, package):
+        if isinstance(src, dict):
+            if src.get("strict_gemini_prebuilt_audio") is True:
+                return True
+            if "allow_github_tts_gen" in src and src.get("allow_github_tts_gen") is False:
+                return True
+    return False
+
+
+def _extract_prebuilt_audio_drive_id(item=None) -> str:
+    if not isinstance(item, dict):
+        return ""
+    for field in PREBUILT_AUDIO_ID_FIELDS:
+        val = str(item.get(field) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _normalize_audio_to_48k_stereo(src_path: Path, out_wav: Path) -> bool:
+    import shutil as _sh5
+    if not src_path.exists() or src_path.stat().st_size < 1000:
+        return False
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg", "-y", "-i", str(src_path),
+        "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+        str(out_wav),
+    ]
+    res = exec_cmd(cmd, capture_output=True)
+    if res.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000:
+        return True
+    if src_path.suffix.lower() == ".wav" and src_path.resolve() != out_wav.resolve():
+        _sh5.copyfile(str(src_path), str(out_wav))
+        return out_wav.exists() and out_wav.stat().st_size > 1000
+    return False
+
+
+def _download_prebuilt_audio_from_drive(file_id: str, dest_path: Path, drive_downloader=None) -> bool:
+    fid = str(file_id or "").strip()
+    if not fid:
+        return False
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if callable(drive_downloader):
+        ok = drive_downloader(fid, str(dest_path))
+        if ok is not False and dest_path.exists() and dest_path.stat().st_size > 1000:
+            return True
+    for mod_name in ("koncauhe_doc_hub_ocr", "scripts.koncauhe_doc_hub_ocr"):
+        try:
+            import importlib as _il5
+            _mod = _il5.import_module(mod_name)
+            _dl_fn = getattr(_mod, "download_drive_file", None)
+            if callable(_dl_fn):
+                _dl_fn(fid, str(dest_path))
+                if dest_path.exists() and dest_path.stat().st_size > 1000:
+                    return True
+        except Exception as _e5:
+            print(f"[PREBUILT AUDIO V5 WARN] {mod_name}.download_drive_file({fid}): {_e5}", flush=True)
+    return False
+
+
+def resolve_prebuilt_scene_audio(item, out_wav, package=None, prebuilt_dir=None, drive_downloader=None) -> bool:
+    from pathlib import Path as _P5
+    out_p = _P5(out_wav)
+    if not isinstance(item, dict):
+        return False
+    fid = _extract_prebuilt_audio_drive_id(item)
+    audio_filename = str(item.get("audio_filename") or "").strip()
+    local_candidates = []
+    if prebuilt_dir and audio_filename:
+        local_candidates.append(_P5(prebuilt_dir) / audio_filename)
+    if isinstance(package, dict) and package.get("prebuilt_assets_folder_id") and audio_filename:
+        local_candidates.append(_P5(str(package.get("prebuilt_assets_folder_id"))) / audio_filename)
+        if prebuilt_dir:
+            local_candidates.append(_P5(prebuilt_dir) / str(package.get("prebuilt_assets_folder_id")) / audio_filename)
+    for cand in local_candidates:
+        if cand.exists() and cand.is_file() and cand.suffix.lower() in (".wav", ".mp3", ".m4a"):
+            if _normalize_audio_to_48k_stereo(cand, out_p):
+                print(f"[PREBUILT AUDIO V5] Using local prebuilt audio: {cand}", flush=True)
+                return True
+    if fid:
+        ext = _P5(audio_filename).suffix.lower() if audio_filename else ".wav"
+        if ext not in (".wav", ".mp3", ".m4a"):
+            ext = ".wav"
+        raw_p = out_p.with_suffix(f".raw{ext}")
+        if _download_prebuilt_audio_from_drive(fid, raw_p, drive_downloader=drive_downloader):
+            if _normalize_audio_to_48k_stereo(raw_p, out_p):
+                try:
+                    raw_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                print(f"[PREBUILT AUDIO V5] Using Drive prebuilt audio ({fid}) -> {out_p}", flush=True)
+                return True
+    return False
+
+
+def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus", scene=None, package=None, prebuilt_dir=None, drive_downloader=None):
+    """V5 Prebuilt Audio Lock: prefer Gemini prebuilt Drive/local audio, block edge-tts/GitHub TTS when locked."""
+    from pathlib import Path as _P5
+    out_p = _P5(out_wav)
+    if resolve_prebuilt_scene_audio(scene, out_p, package=package, prebuilt_dir=prebuilt_dir, drive_downloader=drive_downloader):
+        return True
+    if _is_strict_gemini_audio(package=package, scene=scene):
+        raise RuntimeError(STRICT_GEMINI_AUDIO_ERROR)
+    return _kch_v4_prev_tts(text, out_p, api_key, voice_name=voice_name)
+    
