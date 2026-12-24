@@ -731,7 +731,7 @@ def main():
     elif prog.get("failed_queue"):
         target_ky = int(prog["failed_queue"][0])
     else:
-        target_ky = int(prog.get("last_completed_ky", 0)) + 1
+        raise RuntimeError("MISSING_PACKAGE_ID: Khong co tham so --ky va khong co failed_queue (cam tu dong roi ve mac dinh Ky01 / ky = 1).")
 
     entry = next((e for e in book["toc_entries"] if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky), None)
     if not entry:
@@ -744,7 +744,7 @@ def main():
     _draft_text, _draft_name, _draft_data = _load_gemini_pro_draft_from_drive(drive, target_ky, work)
     if _draft_text:
         print(f"[DRAFT PRIORITY] Using Gemini Pro verified draft from Drive: {_draft_name} ({len(_draft_text)} chars) — skipping PDF OCR / Tesseract.")
-        _j_ky = ((_draft_data.get("ky") if _draft_data.get("ky") not in (None, "", 0, "0") else _draft_data.get("episode_number")) if isinstance(_draft_data, dict) else None); target_ky = int(_j_ky) if str(_j_ky or "").strip().isdigit() else target_ky; _ep_ttl = str((_draft_data.get("episode_title") or _draft_data.get("title") or "") if isinstance(_draft_data, dict) else "").strip(); entry["name"] = (_ep_ttl if _ep_ttl else entry.get("name", "")); _ep_tag = f"Kỳ {target_ky}"
+        _j_ky = ((_draft_data.get("ky") if _draft_data.get("ky") not in (None, "", 0, "0") else _draft_data.get("episode_number")) if isinstance(_draft_data, dict) else None); target_ky = int(_j_ky) if str(_j_ky or "").strip().isdigit() else (_ for _ in ()).throw(RuntimeError("MISSING_PACKAGE_ID: Goi JSON thieu so ky/bai (ky / episode_number), cam roi ve mac dinh Ky01.")); _ep_ttl = str((_draft_data.get("episode_title") or _draft_data.get("title") or "") if isinstance(_draft_data, dict) else "").strip(); entry["name"] = (_ep_ttl if _ep_ttl else entry.get("name", "")); _ep_tag = f"Kỳ {target_ky}"
         full_script = sanitize_text(_draft_text)
     else:
         pdf_path = os.path.join(work, "source.pdf")
