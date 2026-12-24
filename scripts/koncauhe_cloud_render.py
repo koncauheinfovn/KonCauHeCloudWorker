@@ -443,8 +443,10 @@ def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
             if not _ntts or len(_ntts) < 50:
                 _scs = (_pkg_q.get("stages") or {}).get("stage_C_scenes") or _pkg_q.get("stage_C_scenes") or _pkg_q.get("scenes") or []
                 _ntts = "\n\n".join(str(s.get("tts_text") or s.get("narration") or s.get("lyrics") or s.get("lyric") or s.get("text") or "").strip() for s in _scs if isinstance(s, dict) and str(s.get("tts_text") or s.get("narration") or s.get("lyrics") or s.get("lyric") or s.get("text") or "").strip())
+            if not _ntts and isinstance(_pkg_q.get("karaoke_lyrics_timed"), list):
+                _ntts = "\n".join(str(x.get("text") or "").strip() for x in _pkg_q["karaoke_lyrics_timed"] if isinstance(x, dict) and str(x.get("text") or "").strip())
             if not _ntts:
-                _ntts = str(_pkg_q.get("lyrics_full") or _pkg_q.get("full_script") or _pkg_q.get("script") or _pkg_q.get("body_text") or _pkg_q.get("song_title") or _pkg_q.get("title") or "").strip()
+                _ntts = str(_pkg_q.get("lyrics_full") or _pkg_q.get("full_script") or _pkg_q.get("script") or _pkg_q.get("body_text") or _pkg_q.get("song_title_original") or _pkg_q.get("song_title") or _pkg_q.get("title") or "").strip()
             if not _ntts:
                 raise RuntimeError(f"QUEUE_FILE_ID={_qfid} khong co noi dung tts_text hop le")
             print(f"[QUEUE-LOCK] Loaded exact QUEUE_FILE_ID={_qfid} ({_qname}, {len(_ntts)} chars)", flush=True)
@@ -827,8 +829,8 @@ def main():
                 "prompt_16x9": str(_sc.get("prompt_16x9") or _sc.get("image_prompt") or _base_p),
                 "prompt_9x16": str(_sc.get("prompt_9x16") or _sc.get("image_prompt") or _base_p),
                 "audio_drive_id": str(_sc.get("audio_drive_id") or "").strip(),
-                "image_drive_id": str(_sc.get("image_drive_id") or _sc.get("image_16x9_drive_id") or _sc.get("image_16_9_drive_id") or "").strip(),
-                "image_9x16_drive_id": str(_sc.get("image_9x16_drive_id") or _sc.get("image_9_16_drive_id") or "").strip(),
+                "image_drive_id": str(_sc.get("image_drive_id") or _sc.get("image_16x9_drive_id") or _sc.get("image_16_9_drive_id") or _sc.get("image_16x9_id") or "").strip(),
+                "image_9x16_drive_id": str(_sc.get("image_9x16_drive_id") or _sc.get("image_9_16_drive_id") or _sc.get("image_9x16_id") or "").strip(),
                 "voice_name": str(_sc.get("voice_name") or "Orus").strip(),
             })
         _nxt_tts = str(_d_st.get("stage_C_next_episode_tts") or "").strip()
@@ -872,122 +874,175 @@ def main():
             print(f"[PREBUILT-DL WARN] fid={fid}: {_ex_dl}")
             return False
 
-    for _i, _sc in enumerate(_pro_scenes, 1):
-        _wav = Path(_scene_dir) / f"scene_{_i:02d}.wav"
-        _ok_t = False
-        if _sc.get("audio_drive_id"):
-            _ok_t = _kch_dl_prebuilt(drive, _sc["audio_drive_id"], _wav)
-            if _ok_t:
-                print(f"[FFMPEG-ONLY] Scene {_i}: dung WAV co san tu Gemini Drive ({_sc['audio_drive_id']})")
-        if not _ok_t:
-            _tts_text = preprocess_koho_tts(_sc["text"])
-            _ok_t = _pro_tts(_tts_text, _wav, _gemini_key, voice_name=str(_sc.get("voice_name") or "Orus"))
-        if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
-            # KCH_EDGE_NEURAL_FALLBACK_V1: dung edge-tts vi-VN-NamMinhNeural cat ngan <=450 ky tu khi Gemini 429
-            try:
-                import asyncio as _a_fb, edge_tts as _et_fb, tempfile as _tf_fb, subprocess as _sp_fb, re as _re_fb
-                _clean_fb = _re_fb.sub(r'[“”"<>]', ' ', preprocess_koho_tts(_sc["text"])).strip()
-                _clean_fb = _re_fb.sub(r"\s+", " ", _clean_fb)
-                _sents_fb = _re_fb.split(r"(?<=[.!?;:])\s+", _clean_fb)
-                _cks_fb, _cur_fb = [], ""
-                for _sf in _sents_fb:
-                    if not _sf: continue
-                    if len(_cur_fb) + len(_sf) + 1 <= 450:
-                        _cur_fb = f"{_cur_fb} {_sf}".strip()
-                    else:
-                        if _cur_fb: _cks_fb.append(_cur_fb)
-                        _cur_fb = _sf[:450]
-                if _cur_fb: _cks_fb.append(_cur_fb)
-                async def _run_et_fb(_ck_list, _td_fb):
-                    _pws = []
-                    for _ci, _ch in enumerate(_ck_list, 1):
-                        _mp3 = os.path.join(_td_fb, f"c{_ci:02d}.mp3")
-                        _pw = os.path.join(_td_fb, f"c{_ci:02d}.wav")
-                        _done_c = False
-                        for _vc in ("vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"):
-                            for _at in range(2):
-                                try:
-                                    await _et_fb.Communicate(_ch, voice=_vc, rate="+0%").save(_mp3)
-                                    if os.path.exists(_mp3) and os.path.getsize(_mp3) > 512:
-                                        _done_c = True; break
-                                except Exception:
-                                    await _a_fb.sleep(1.0)
-                            if _done_c: break
-                        if not _done_c:
-                            return []
-                        _sp_fb.run(["ffmpeg", "-y", "-i", _mp3, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", _pw], stdout=_sp_fb.DEVNULL, stderr=_sp_fb.DEVNULL, check=True)
-                        _pws.append(_pw)
-                    return _pws
-                with _tf_fb.TemporaryDirectory() as _td_fb:
-                    _pws = _a_fb.run(_run_et_fb(_cks_fb, _td_fb))
-                    if _pws:
-                        _lf = os.path.join(_td_fb, "list.txt")
-                        open(_lf, "w", encoding="utf-8").write("\n".join(f"file '{p}'" for p in _pws))
-                        _sp_fb.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", _lf, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(_wav)], stdout=_sp_fb.DEVNULL, stderr=_sp_fb.DEVNULL, check=True)
-                        if _wav.exists() and _wav.stat().st_size > 1000:
-                            _ok_t = True
-                            print(f"[TTS FALLBACK NEURAL] Scene {_i}: edge-tts vi-VN-NamMinhNeural OK ({len(_cks_fb)} chunks)")
-            except Exception as _ef:
-                print(f"[TTS FALLBACK NEURAL WARN] Scene {_i}: {_ef}")
-        if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
-            if not _kch_emergency_tts_chunked(preprocess_koho_tts(_sc["text"]), str(_wav)):
-                raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus & Neural fallback failed at scene {_i}!")
-
+    _is_karaoke_pkg = isinstance(_draft_data, dict) and ("KARAOKE" in str(_draft_data.get("mode") or _draft_data.get("content_type") or "").upper() or isinstance(_draft_data.get("karaoke_lyrics_timed"), list))
+    if _is_karaoke_pkg:
+        print("[KARAOKE FFMPEG-ONLY] Detected Karaoke package — rendering directly with prebuilt 48kHz BGM, 16:9/9:16 images, and synced ASS lyrics (zero TTS)!", flush=True)
+        _acfg = _draft_data.get("audio_config") if isinstance(_draft_data.get("audio_config"), dict) else {}
+        _kbgm_id = str(_acfg.get("bgm_karaoke_drive_id") or _draft_data.get("bgm_drive_id") or "").strip()
+        _kbgm_path = os.path.join(_scene_dir, "karaoke_bgm.m4a")
+        if not _kch_dl_prebuilt(drive, _kbgm_id, _kbgm_path):
+            raise RuntimeError(f"[KARAOKE ERR] Khong tai duoc nhac nen Karaoke Drive ID={_kbgm_id}")
+        _k_scenes = _draft_data.get("scenes") if isinstance(_draft_data.get("scenes"), list) else []
+        _k_lyrics = _draft_data.get("karaoke_lyrics_timed") if isinstance(_draft_data.get("karaoke_lyrics_timed"), list) else []
+        def _fmt_ass_t(sec):
+            sec = max(0.0, float(sec))
+            hh = int(sec // 3600); mm = int((sec % 3600) // 60); ss = sec % 60
+            return f"{hh}:{mm:02d}:{ss:05.2f}"
+        def _build_karaoke_mp4(out_path, w, h, img_key):
+            _ass_p = os.path.join(_scene_dir, f"karaoke_{w}x{h}.ass")
+            _m_lr = int(w * 0.10); _fs = 54 if w >= h else 48; _mv = 95 if w >= h else 160
+            _hdr = f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,1,2,{_m_lr},{_m_lr},{_mv},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            _ev = []
+            for _ln in _k_lyrics:
+                if not isinstance(_ln, dict): continue
+                _tx = str(_ln.get("text") or "").replace("\n", "\\N").strip()
+                if not _tx: continue
+                _ev.append(f"Dialogue: 0,{_fmt_ass_t(_ln.get('start', 0))},{_fmt_ass_t(_ln.get('end', 5))},Default,,0,0,0,,{_tx}")
+            open(_ass_p, "w", encoding="utf-8").write(_hdr + "\n".join(_ev) + "\n")
+            _segs = []
+            for _ki, _ks in enumerate(_k_scenes, 1):
+                _fid = str(_ks.get(img_key) or _ks.get("image_drive_id") or "").strip()
+                _ip = os.path.join(_scene_dir, f"k_{w}x{h}_{_ki:02d}.png")
+                if not _kch_dl_prebuilt(drive, _fid, _ip): continue
+                _dur = max(2.0, float(_ks.get("end_sec", _ki * 35)) - float(_ks.get("start_sec", (_ki - 1) * 35)))
+                _sp = os.path.join(_scene_dir, f"k_{w}x{h}_{_ki:02d}.mp4")
+                subprocess.run(["ffmpeg", "-y", "-loop", "1", "-t", f"{_dur:.2f}", "-i", _ip, "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p", _sp], check=True, capture_output=True)
+                _segs.append(_sp)
+            if not _segs:
+                raise RuntimeError(f"[KARAOKE ERR] Khong tai duoc anh {w}x{h}")
+            _cl = os.path.join(_scene_dir, f"klist_{w}x{h}.txt")
+            open(_cl, "w", encoding="utf-8").write("\n".join(f"file '{p}'" for p in _segs) + "\n")
+            _raw_v = os.path.join(_scene_dir, f"kraw_{w}x{h}.mp4")
+            subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", _cl, "-c", "copy", _raw_v], check=True, capture_output=True)
+            _ass_esc = _ass_p.replace("\\", "/").replace(":", "\\:")
+            _lg_s = 124 if w >= h else 112
+            if logo and os.path.exists(logo):
+                _fc = f"[0:v]ass='{_ass_esc}'[vsub];[2:v]scale={_lg_s}:-1,format=rgba[lg];[vsub][lg]overlay=W-w-36:H-h-36:format=auto,format=yuv420p[vout]"
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+            else:
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+            print(f"[KARAOKE OK] Built {out_path} ({w}x{h})", flush=True)
         if args.aspect in ("both", "16:9"):
-            _img16 = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
-            _got16 = False
-            if _sc.get("image_drive_id"):
-                _got16 = _kch_dl_prebuilt(drive, _sc["image_drive_id"], _img16)
-                if _got16:
-                    print(f"[FFMPEG-ONLY] Scene {_i}: dung anh 16:9 co san tu Gemini Drive")
-            if not _got16:
-                _got16 = _pro_img(_sc["prompt_16x9"], _img16, _gemini_key, aspect="16:9", seed=100 + target_ky * 31 + _i)
-            if _got16:
-                _ok_img_16 += 1
-            _items_16.append({"audio": _wav, "image": _img16, "text": _sc["text"]})
-
+            _build_karaoke_mp4(mp4_16x9, 1920, 1080, "image_16x9_id")
         if args.aspect in ("both", "9:16"):
-            _img9 = Path(_scene_dir) / f"scene_{_i:02d}_9x16.png"
-            _img16_ref = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
-            _got9 = False
-            if _sc.get("image_9x16_drive_id"):
-                _got9 = _kch_dl_prebuilt(drive, _sc["image_9x16_drive_id"], _img9)
-                if _got9:
-                    print(f"[FFMPEG-ONLY] Scene {_i}: dung anh 9:16 co san tu Gemini Drive")
-            if not _got9 and _img16_ref.exists() and _img16_ref.stat().st_size > 15000:
+            _build_karaoke_mp4(mp4_9x16, 1080, 1920, "image_9x16_id")
+    if not _is_karaoke_pkg:
+        for _i, _sc in enumerate(_pro_scenes, 1):
+            _wav = Path(_scene_dir) / f"scene_{_i:02d}.wav"
+            _ok_t = False
+            if _sc.get("audio_drive_id"):
+                _ok_t = _kch_dl_prebuilt(drive, _sc["audio_drive_id"], _wav)
+                if _ok_t:
+                    print(f"[FFMPEG-ONLY] Scene {_i}: dung WAV co san tu Gemini Drive ({_sc['audio_drive_id']})")
+            if not _ok_t:
+                _tts_text = preprocess_koho_tts(_sc["text"])
+                _ok_t = _pro_tts(_tts_text, _wav, _gemini_key, voice_name=str(_sc.get("voice_name") or "Orus"))
+            if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
+                # KCH_EDGE_NEURAL_FALLBACK_V1: dung edge-tts vi-VN-NamMinhNeural cat ngan <=450 ky tu khi Gemini 429
                 try:
-                    from scripts.koncauhe_pro_engine import _smart_crop_image as _sc_crop
-                    _got9 = _sc_crop(_img16_ref, _img9, target_aspect="9:16")
-                except Exception:
-                    _got9 = False
-            if not _got9:
-                _got9 = _pro_img(_sc["prompt_9x16"], _img9, _gemini_key, aspect="9:16", seed=500 + target_ky * 31 + _i)
-            if _got9:
-                _ok_img_9 += 1
-            _items_9.append({"audio": _wav, "image": _img9, "text": _sc["text"]})
-
-    # Hard image coverage guardrail (>= 80% real images)
-    if args.aspect in ("both", "16:9") and _ok_img_16 < max(1, int(0.8 * len(_pro_scenes))):
-        raise RuntimeError(f"[PRO GUARDRAIL] Only {_ok_img_16}/{len(_pro_scenes)} real 16:9 images generated — aborting black-screen video!")
-    if args.aspect in ("both", "9:16") and _ok_img_9 < max(1, int(0.8 * len(_pro_scenes))):
-        raise RuntimeError(f"[PRO GUARDRAIL] Only {_ok_img_9}/{len(_pro_scenes)} real 9:16 images generated — aborting black-screen video!")
-
-    print(f"[PRO ENGINE] Media ready: 16x9 imgs={_ok_img_16}/{len(_pro_scenes)} | 9x16 imgs={_ok_img_9}/{len(_pro_scenes)}")
-
-    if args.aspect in ("both", "16:9"):
-        _pro_build_video(
-            _items_16, Path(mp4_16x9), "1920x1080",
-            intro=assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
-            outro=assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
-            bgm=bgm, logo=logo, gong=gong,
-        )
-    if args.aspect in ("both", "9:16"):
-        _pro_build_video(
-            _items_9, Path(mp4_9x16), "1080x1920",
-            intro=assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
-            outro=assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
-            bgm=bgm, logo=logo, gong=gong,
-        )
+                    import asyncio as _a_fb, edge_tts as _et_fb, tempfile as _tf_fb, subprocess as _sp_fb, re as _re_fb
+                    _clean_fb = _re_fb.sub(r'[“”"<>]', ' ', preprocess_koho_tts(_sc["text"])).strip()
+                    _clean_fb = _re_fb.sub(r"\s+", " ", _clean_fb)
+                    _sents_fb = _re_fb.split(r"(?<=[.!?;:])\s+", _clean_fb)
+                    _cks_fb, _cur_fb = [], ""
+                    for _sf in _sents_fb:
+                        if not _sf: continue
+                        if len(_cur_fb) + len(_sf) + 1 <= 450:
+                            _cur_fb = f"{_cur_fb} {_sf}".strip()
+                        else:
+                            if _cur_fb: _cks_fb.append(_cur_fb)
+                            _cur_fb = _sf[:450]
+                    if _cur_fb: _cks_fb.append(_cur_fb)
+                    async def _run_et_fb(_ck_list, _td_fb):
+                        _pws = []
+                        for _ci, _ch in enumerate(_ck_list, 1):
+                            _mp3 = os.path.join(_td_fb, f"c{_ci:02d}.mp3")
+                            _pw = os.path.join(_td_fb, f"c{_ci:02d}.wav")
+                            _done_c = False
+                            for _vc in ("vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"):
+                                for _at in range(2):
+                                    try:
+                                        await _et_fb.Communicate(_ch, voice=_vc, rate="+0%").save(_mp3)
+                                        if os.path.exists(_mp3) and os.path.getsize(_mp3) > 512:
+                                            _done_c = True; break
+                                    except Exception:
+                                        await _a_fb.sleep(1.0)
+                                if _done_c: break
+                            if not _done_c:
+                                return []
+                            _sp_fb.run(["ffmpeg", "-y", "-i", _mp3, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", _pw], stdout=_sp_fb.DEVNULL, stderr=_sp_fb.DEVNULL, check=True)
+                            _pws.append(_pw)
+                        return _pws
+                    with _tf_fb.TemporaryDirectory() as _td_fb:
+                        _pws = _a_fb.run(_run_et_fb(_cks_fb, _td_fb))
+                        if _pws:
+                            _lf = os.path.join(_td_fb, "list.txt")
+                            open(_lf, "w", encoding="utf-8").write("\n".join(f"file '{p}'" for p in _pws))
+                            _sp_fb.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", _lf, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(_wav)], stdout=_sp_fb.DEVNULL, stderr=_sp_fb.DEVNULL, check=True)
+                            if _wav.exists() and _wav.stat().st_size > 1000:
+                                _ok_t = True
+                                print(f"[TTS FALLBACK NEURAL] Scene {_i}: edge-tts vi-VN-NamMinhNeural OK ({len(_cks_fb)} chunks)")
+                except Exception as _ef:
+                    print(f"[TTS FALLBACK NEURAL WARN] Scene {_i}: {_ef}")
+            if not _ok_t or not _wav.exists() or _wav.stat().st_size < 1000:
+                if not _kch_emergency_tts_chunked(preprocess_koho_tts(_sc["text"]), str(_wav)):
+                    raise RuntimeError(f"[PRO GUARDRAIL] Gemini TTS Orus & Neural fallback failed at scene {_i}!")
+    
+            if args.aspect in ("both", "16:9"):
+                _img16 = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
+                _got16 = False
+                if _sc.get("image_drive_id"):
+                    _got16 = _kch_dl_prebuilt(drive, _sc["image_drive_id"], _img16)
+                    if _got16:
+                        print(f"[FFMPEG-ONLY] Scene {_i}: dung anh 16:9 co san tu Gemini Drive")
+                if not _got16:
+                    _got16 = _pro_img(_sc["prompt_16x9"], _img16, _gemini_key, aspect="16:9", seed=100 + target_ky * 31 + _i)
+                if _got16:
+                    _ok_img_16 += 1
+                _items_16.append({"audio": _wav, "image": _img16, "text": _sc["text"]})
+    
+            if args.aspect in ("both", "9:16"):
+                _img9 = Path(_scene_dir) / f"scene_{_i:02d}_9x16.png"
+                _img16_ref = Path(_scene_dir) / f"scene_{_i:02d}_16x9.png"
+                _got9 = False
+                if _sc.get("image_9x16_drive_id"):
+                    _got9 = _kch_dl_prebuilt(drive, _sc["image_9x16_drive_id"], _img9)
+                    if _got9:
+                        print(f"[FFMPEG-ONLY] Scene {_i}: dung anh 9:16 co san tu Gemini Drive")
+                if not _got9 and _img16_ref.exists() and _img16_ref.stat().st_size > 15000:
+                    try:
+                        from scripts.koncauhe_pro_engine import _smart_crop_image as _sc_crop
+                        _got9 = _sc_crop(_img16_ref, _img9, target_aspect="9:16")
+                    except Exception:
+                        _got9 = False
+                if not _got9:
+                    _got9 = _pro_img(_sc["prompt_9x16"], _img9, _gemini_key, aspect="9:16", seed=500 + target_ky * 31 + _i)
+                if _got9:
+                    _ok_img_9 += 1
+                _items_9.append({"audio": _wav, "image": _img9, "text": _sc["text"]})
+    
+        # Hard image coverage guardrail (>= 80% real images)
+        if args.aspect in ("both", "16:9") and _ok_img_16 < max(1, int(0.8 * len(_pro_scenes))):
+            raise RuntimeError(f"[PRO GUARDRAIL] Only {_ok_img_16}/{len(_pro_scenes)} real 16:9 images generated — aborting black-screen video!")
+        if args.aspect in ("both", "9:16") and _ok_img_9 < max(1, int(0.8 * len(_pro_scenes))):
+            raise RuntimeError(f"[PRO GUARDRAIL] Only {_ok_img_9}/{len(_pro_scenes)} real 9:16 images generated — aborting black-screen video!")
+    
+        print(f"[PRO ENGINE] Media ready: 16x9 imgs={_ok_img_16}/{len(_pro_scenes)} | 9x16 imgs={_ok_img_9}/{len(_pro_scenes)}")
+    
+        if args.aspect in ("both", "16:9"):
+            _pro_build_video(
+                _items_16, Path(mp4_16x9), "1920x1080",
+                intro=assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
+                outro=assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""),
+                bgm=bgm, logo=logo, gong=gong,
+            )
+        if args.aspect in ("both", "9:16"):
+            _pro_build_video(
+                _items_9, Path(mp4_9x16), "1080x1920",
+                intro=assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
+                outro=assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""),
+                bgm=bgm, logo=logo, gong=gong,
+            )
 
     # Smart AI Dual-Channel Professional Posts (YouTube SEO 16:9 + Facebook 9:16)
     _next_entry = next((e for e in book.get("toc_entries", []) if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky + 1), None)
