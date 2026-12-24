@@ -1,0 +1,22 @@
+{
+  "schema_version": "KONCAUHE_PIPELINE_SSOT_V4",
+  "updated_at_vn": "2026-12-24 10:36:00+07:00",
+  "orchestration_owner": "GEMINI",
+  "allow_github_image_gen": false,
+  "allow_raw_docx_bypass": false,
+  "ubuntu_auto_dispatcher_mode": "WAITING_FOR_GEMINI_PRODUCTION",
+  "strict_sheets_order": true,
+  "audiostory_next_ky": 6,
+  "karaoke_next_bai": 6,
+  "drive_ssot_id": "1SrdjngoLZ0hUuwyD9nstzL1MCxPmwjvz",
+  "ordered_steps": [
+    "STEP_01_CONFIG_AND_HISTORY_GATE",
+    "STEP_02_PURPOSE_AND_MIXING_ROUTING",
+    "STEP_03_VERBATIM_SOURCE_AND_OCR",
+    "STEP_04_PRONUNCIATION_AND_FORBIDDEN_FILTER",
+    "STEP_05_GEMINI_ASSETS_SEPARATE_16X9_9X16",
+    "STEP_06_4STAGE_HANDOVER_JSON_AND_SOCIAL_POSTS",
+    "STEP_07_GITHUB_FFMPEG_PUBLISH_AND_RECORD",
+    "STEP_08_3TIER_PURGE_OR_EXACT_ID_RECALL"
+  ]
+}

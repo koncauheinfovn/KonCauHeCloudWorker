@@ -1,63 +1,38 @@
-name: "Recall Exact Video IDs (YT & FB)"
+name: KONCAUHE Exact-ID Video Recall
 on:
   workflow_dispatch:
     inputs:
-      yt1_ids:
-        description: "YouTube Kenh 1 Video IDs (comma separated)"
+      youtube_id:
+        description: Exact YouTube Video ID
         required: false
-        default: "zFOlXvnYzPk,7R0E8NlYqEs,UXuqvyggUkY"
-      yt2_ids:
-        description: "YouTube Kenh 2 Video IDs (comma separated)"
+        default: ""
+      fb_kch_id:
+        description: Exact Facebook Kon Cau He Video ID
         required: false
-        default: "ThUtUGb974g,wZ9qLsoPNyU,DbbDoiNRhlM"
-      fb_koncauhe_ids:
-        description: "FB Kon Cau He Video IDs (comma separated)"
+        default: ""
+      fb_dd_id:
+        description: Exact Facebook DA DONG Video ID
         required: false
-        default: "1671196904749935"
-      fb_dadong_ids:
-        description: "FB DA DONG Video IDs (comma separated)"
+        default: ""
+      reason:
+        description: Recall reason
         required: false
-        default: "1517929023770476"
+        default: "EXACT_ID_RECALL"
 jobs:
-  delete-exact-ids:
+  recall:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install requests google-api-python-client google-auth
-      - name: Delete exact YouTube and Facebook video IDs
+      - uses: actions/checkout@v4
+      - name: Run Exact-ID Recall
         env:
-          YT1_IDS: ${{ inputs.yt1_ids }}
-          YT2_IDS: ${{ inputs.yt2_ids }}
-          FB1_IDS: ${{ inputs.fb_koncauhe_ids }}
-          FB2_IDS: ${{ inputs.fb_dadong_ids }}
-          YT1_TOK: ${{ secrets.YOUTUBE_TOKEN_JSON || secrets.YT_TOKEN_JSON }}
-          YT2_TOK: ${{ secrets.YOUTUBE_TOKEN_2_JSON || secrets.YT_TOKEN_2_JSON }}
-          FB1_TOK: ${{ secrets.FB_PAGE_ACCESS_TOKEN || secrets.FB_PAGE_TOKEN_KONCAUHE }}
-          FB2_TOK: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN || secrets.FB_PAGE_TOKEN_DADONG }}
-        run: |
-          python3 -c 'import os, json, requests; from google.oauth2.credentials import Credentials; from google.auth.transport.requests import Request; from googleapiclient.discovery import build
-          def del_yt(label, tok_env, ids_env):
-              ids = [x.strip() for x in os.environ.get(ids_env, "").split(",") if x.strip()]
-              raw = os.environ.get(tok_env, "").strip()
-              if not ids: print(f"[{label}] No IDs"); return
-              if not raw.startswith("{"): print(f"[{label}] FAIL: missing token secret"); return
-              creds = Credentials.from_authorized_user_info(json.loads(raw))
-              if creds.expired and creds.refresh_token: creds.refresh(Request())
-              yt = build("youtube", "v3", credentials=creds)
-              for vid in ids:
-                  try: yt.videos().delete(id=vid).execute(); print(f"[{label}] DELETED {vid}: OK")
-                  except Exception as e: print(f"[{label}] FAIL {vid}: {e}")
-          def del_fb(label, tok_env, ids_env):
-              ids = [x.strip() for x in os.environ.get(ids_env, "").split(",") if x.strip()]
-              tok = os.environ.get(tok_env, "").strip()
-              if not ids: print(f"[{label}] No IDs"); return
-              if not tok: print(f"[{label}] FAIL: missing token secret"); return
-              for vid in ids:
-                  r = requests.delete(f"https://graph.facebook.com/v19.0/{vid}", params={"access_token": tok}, timeout=30)
-                  print(f"[{label}] {vid}: HTTP {r.status_code} {r.text}")
-          del_yt("YT1", "YT1_TOK", "YT1_IDS")
-          del_yt("YT2", "YT2_TOK", "YT2_IDS")
-          del_fb("FB_KONCAUHE", "FB1_TOK", "FB1_IDS")
-          del_fb("FB_DADONG", "FB2_TOK", "FB2_IDS")'
+          YOUTUBE_ID: ${{ github.event.inputs.youtube_id }}
+          FB_KCH_ID: ${{ github.event.inputs.fb_kch_id }}
+          FB_DD_ID: ${{ github.event.inputs.fb_dd_id }}
+          RECALL_REASON: ${{ github.event.inputs.reason }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_ACCESS_TOKEN: ${{ secrets.FB_ACCESS_TOKEN }}
+          FB_PAGE_2_ACCESS_TOKEN: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+          FB_PAGE_ACCESS_TOKEN_2: ${{ secrets.FB_PAGE_ACCESS_TOKEN_2 }}
+        run: python3 scripts/koncauhe_recall_exact_ids.py
