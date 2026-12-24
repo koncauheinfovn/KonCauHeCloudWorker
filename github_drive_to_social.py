@@ -406,6 +406,29 @@ def parse_post(raw: str, fallback: str) -> tuple[str, str, list[str]]:
             tags_list.append(h)
     return title[:100], desc, tags_list[:25]
 
+def _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num=None):
+    try:
+        from scripts.koncauhe_video_ledger import register_published_video, DEFAULT_QUEUE_FOLDER_ID
+        plat, u_str, soc = str(platform or "").lower(), str(url or ""), {}
+        if "youtube" in plat and "short" not in plat:
+            m = re.search(r"(?:youtu\.be/|v=)([A-Za-z0-9_-]{6,})", u_str)
+            soc["youtube_16x9"] = {"video_id": m.group(1) if m else "", "url": u_str, "page_id": "", "metrics": {"views": 0, "likes": 0, "comments": 0}}
+        elif "facebook" in plat:
+            for part in u_str.split("|"):
+                pl = part.lower()
+                mu = re.search(r"(https?://\S+)", part)
+                mv = re.search(r"/videos/(\d+)|video_id=(\d+)|(\d{8,})", part)
+                vid = (mv.group(1) or mv.group(2) or mv.group(3)) if mv else ""
+                p_url = mu.group(1).strip() if mu else part.strip()
+                if "kon cau he" in pl or "koncauhe" in pl:
+                    soc["facebook_koncauhe"] = {"video_id": vid, "url": p_url, "page_id": globals().get("_FB_PID_1", ""), "metrics": {"views": 0, "likes": 0, "comments": 0}}
+                elif "da dong" in pl or "dadong" in pl or "d\u00e0 d\u1eddn" in pl:
+                    soc["facebook_dadong"] = {"video_id": vid, "url": p_url, "page_id": globals().get("_FB_PID_2", ""), "metrics": {"views": 0, "likes": 0, "comments": 0}}
+        rec = register_published_video(drive, DEFAULT_QUEUE_FOLDER_ID, {"stem": stem, "ky": ky_num, "title": str(stem or ""), "mode": os.getenv("KCH_MODE", "publish"), "status": "PUBLISHED", "environment": {"gh_repo": os.getenv("GITHUB_REPOSITORY", ""), "gh_run_id": os.getenv("GITHUB_RUN_ID", ""), "gh_workflow": os.getenv("GITHUB_WORKFLOW", "")}, "social_publications": soc, "artifacts_manifest": {"drive_json_file_id": os.getenv("KCH_DRIVE_JSON_FILE_ID", ""), "drive_assets_folder_id": os.getenv("KCH_DRIVE_ASSETS_FOLDER_ID", ""), "drive_output_file_ids": [file_id] if file_id else [], "github_run_id": os.getenv("GITHUB_RUN_ID", "")}})
+        return str(rec.get("kch_video_id") or "")
+    except Exception as _le:
+        log.warning("[LEDGER WARN] %s", _le)
+        return ""
 
 # === KCH_SOCIAL_HISTORY_CLEANUP_V2_START ===
 def _kch_load_pub_hist(drive):
@@ -434,7 +457,7 @@ def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
             stems.append(stem)
         data["published_stems"] = stems[-500:]
         recs = list(data.get("records") or [])
-        recs.append({"ky": ky_num, "stem": stem, "file_id": file_id, "platform": platform, "url": url, "at": datetime.now().isoformat()})
+        _kch_vid = _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num); recs.append({"kch_video_id": _kch_vid, "ky": ky_num, "stem": stem, "file_id": file_id, "platform": platform, "url": url, "at": datetime.now().isoformat()})
         data["records"] = recs[-500:]
         data["updated_at_vn"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
