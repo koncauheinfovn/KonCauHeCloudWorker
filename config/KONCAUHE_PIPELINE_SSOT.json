@@ -33,5 +33,13 @@
     "ERROR_RECOVERY_LOG.json",
     "ASSET_RETENTION_POLICY.json",
     "KARAOKE_TIMING_MANIFEST.json"
-  ]
+  ],
+  "dual_lane_isolation": {
+    "render_now_independent_from_schedule": true,
+    "lanes": [
+      "RENDER_NOW",
+      "SCHEDULE"
+    ],
+    "cross_lane_lock": false
+  }
 }
