@@ -1,18 +1,26 @@
 name: 3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)
 on:
   schedule:
-    # 8 khung gio chan GMT+7: 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00
+    # 8 khung gio chan GMT+7 (Audio Story): 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00
     - cron: "0 2,5,8,11,14,17,20,23 * * *"
-    # 8 khung gio le GMT+7: 01:30, 04:30, 07:30, 10:30, 13:30, 16:30, 19:30, 22:30
+    # 8 khung gio le GMT+7 (Karaoke Thanh Ca): 01:30, 04:30, 07:30, 10:30, 13:30, 16:30, 19:30, 22:30
     - cron: "30 0,3,6,9,12,15,18,21 * * *"
   workflow_dispatch:
     inputs:
       ky:
-        description: "Số Kỳ cần render (0 = tự động chọn kỳ tiếp theo chưa có MP4 trên Drive)"
+        description: "Số Kỳ cần render (0 = tự động chọn kỳ/bài tiếp theo)"
         required: false
         default: "0"
+      mode:
+        description: "Chế độ (auto = xen kẽ 1-1 Truyện/Karaoke, AUDIOSTORY, KARAOKE_THANH_CA)"
+        required: false
+        default: "auto"
+      queue_file:
+        description: "Tên tệp JSON hàng đợi trên Drive (để trống = tự quét)"
+        required: false
+        default: ""
 concurrency:
-  group: koncauhe-schedule-16slots
+  group: koncauhe-schedule-16slots-${{ github.run_id }}
   cancel-in-progress: false
 permissions:
   contents: write
@@ -37,26 +45,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie > /dev/null
           pip install --cache-dir ~/.cache/pip -U -q pypdf edge-tts gTTS google-api-python-client google-auth google-auth-oauthlib google-auth-httplib2 requests python-dotenv pillow
-      - name: Auto-detect Next Unpublished Scheduled Episode (ky >= 5)
+      - name: Auto-detect Next Slot (1-1 Audio Story & Karaoke Thanh Ca from 18:00)
         id: next_ep
         env:
           GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           INPUT_KY: ${{ github.event.inputs.ky || '0' }}
+          INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
+          INPUT_QUEUE_FILE: ${{ github.event.inputs.queue_file || '' }}
         run: |
           python3 - << 'PYEOF'
-          import base64, gzip, json, os, re
+          import base64, datetime, gzip, json, os, re
           from google.oauth2.credentials import Credentials
           from google.auth.transport.requests import Request
           from googleapiclient.discovery import build
 
+          QUEUE_FOLDER = "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
           out_path = os.environ["GITHUB_OUTPUT"]
           in_ky = int(os.environ.get("INPUT_KY") or "0")
-          if in_ky >= 1:
-              open(out_path, "a").write(f"ky={in_ky}\n")
-              print(f"[SCHED-16] Manual ky={in_ky}")
-              raise SystemExit(0)
+          in_mode = (os.environ.get("INPUT_MODE") or "auto").strip().upper()
+          in_qfile = (os.environ.get("INPUT_QUEUE_FILE") or "").strip()
+
+          def write_out(kv):
+              with open(out_path, "a", encoding="utf-8") as f:
+                  for k, v in kv.items():
+                      val = str(v).replace("\n", " ").replace("\r", " ")
+                      f.write(f"{k}={val}\n")
 
           def load_tok():
               for k in ("GDRIVE_TOKEN_JSON", "GOOGLE_DRIVE_TOKEN_JSON"):
@@ -71,20 +86,70 @@ jobs:
                   return json.loads(rb.decode("utf-8"))
               return None
 
+          now_vn = datetime.datetime.utcnow() + datetime.timedelta(hours=7)
+          # Xen kẽ 1-1 từ 18:00: giờ chẵn (00:00, 03:00, ..., 18:00, 21:00) -> AUDIOSTORY; khung :30 (19:30, 22:30, 01:30...) -> KARAOKE_THANH_CA
+          slot_mode = "KARAOKE_THANH_CA" if now_vn.minute >= 30 else "AUDIOSTORY"
+          target_mode = in_mode if in_mode in ("AUDIOSTORY", "KARAOKE_THANH_CA") else slot_mode
+          print(f"[SCHED-16] now_vn={now_vn.strftime('%Y-%m-%d %H:%M')} | slot_mode={slot_mode} | target_mode={target_mode}")
+
           tok_d = load_tok()
           creds = Credentials.from_authorized_user_info(tok_d)
           if creds.expired and creds.refresh_token:
               creds.refresh(Request())
           drive = build("drive", "v3", credentials=creds, cache_discovery=False)
 
+          def is_karaoke(fname, data):
+              ct = str(data.get("content_type") or data.get("mode") or "").upper()
+              return ("KARAOKE" in fname.upper()) or (ct == "KARAOKE_THANH_CA")
+
+          # 1) Direct queue_file override
+          if in_qfile:
+              fq = f"'{QUEUE_FOLDER}' in parents and name = '{in_qfile}' and trashed = false"
+              fres = drive.files().list(q=fq, pageSize=5, fields="files(id,name)").execute().get("files", [])
+              if fres:
+                  f = fres[0]
+                  raw = drive.files().get_media(fileId=f["id"]).execute().decode("utf-8", errors="ignore")
+                  data = json.loads(raw)
+                  ky_val = str(data.get("episode", {}).get("number") or in_ky or 0)
+                  mode_val = "KARAOKE_THANH_CA" if is_karaoke(f["name"], data) else "AUDIOSTORY"
+                  write_out({"ky": ky_val, "mode": mode_val, "queue_file_id": f["id"], "queue_file_name": f["name"]})
+                  print(f"[SCHED-16] Explicit queue_file={f['name']} | mode={mode_val} | ky={ky_val}")
+                  raise SystemExit(0)
+
+          # 2) Karaoke slot or explicit KARAOKE_THANH_CA mode
+          if target_mode == "KARAOKE_THANH_CA":
+              kq = f"'{QUEUE_FOLDER}' in parents and (name contains 'RENDER_NOW_KARAOKE_' or name contains 'KARAOKE_' or name contains 'RENDER_NOW_') and name contains '.json' and trashed = false"
+              kres = drive.files().list(q=kq, orderBy="modifiedTime desc", pageSize=25, fields="files(id,name,modifiedTime)").execute().get("files", [])
+              for f in kres:
+                  fname = f.get("name", "")
+                  if fname.startswith(("DONE_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_")) or not fname.endswith(".json"):
+                      continue
+                  try:
+                      raw = drive.files().get_media(fileId=f["id"]).execute().decode("utf-8", errors="ignore")
+                      data = json.loads(raw)
+                  except Exception:
+                      continue
+                  if is_karaoke(fname, data) and str(data.get("status", "")) in ("READY_FOR_GITHUB_RENDER_NOW", "READY", ""):
+                      ky_val = str(data.get("episode", {}).get("number") or in_ky or 0)
+                      write_out({"ky": ky_val, "mode": "KARAOKE_THANH_CA", "queue_file_id": f["id"], "queue_file_name": fname})
+                      print(f"[SCHED-16] Auto-selected KARAOKE package: {fname} (ky={ky_val})")
+                      raise SystemExit(0)
+              print("[SCHED-16] No pending Karaoke JSON found on Drive; falling back to Audio Story.")
+
+          # 3) Manual ky override
+          if in_ky >= 1:
+              write_out({"ky": str(in_ky), "mode": target_mode, "queue_file_id": "", "queue_file_name": ""})
+              print(f"[SCHED-16] Manual ky={in_ky} | mode={target_mode}")
+              raise SystemExit(0)
+
+          # 4) Next unpublished Audio Story episode
           res = drive.files().list(
               q="name contains '_16x9.mp4' and trashed = false",
               pageSize=200, fields="files(id,name)"
           ).execute()
           existing = {1, 2, 3, 4, 5}
-          # Read permanent PUBLISHED_HISTORY.json first (even after published MP4s are cleaned from Drive)
           h_res = drive.files().list(
-              q="'1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH' in parents and name='PUBLISHED_HISTORY.json' and trashed=false",
+              q=f"'{QUEUE_FOLDER}' in parents and name='PUBLISHED_HISTORY.json' and trashed=false",
               fields="files(id)"
           ).execute().get("files", [])
           if h_res:
@@ -101,8 +166,8 @@ jobs:
           next_ky = 5
           while next_ky in existing and next_ky < 99:
               next_ky += 1
-          open(out_path, "a").write(f"ky={next_ky}\n")
-          print(f"[SCHED-16] Existing={sorted(existing)} -> Auto-selected next_ky={next_ky}")
+          write_out({"ky": str(next_ky), "mode": "AUDIOSTORY", "queue_file_id": "", "queue_file_name": ""})
+          print(f"[SCHED-16] Existing={sorted(existing)} -> Auto-selected AUDIOSTORY next_ky={next_ky}")
           PYEOF
       - name: Render Scheduled Episode Full HD 16:9 & 9:16
         env:
@@ -120,6 +185,9 @@ jobs:
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           KCH_ACTIVE_BOOK_STATE_B64: ${{ secrets.KCH_ACTIVE_BOOK_STATE_B64 }}
           KCH_TOKEN_MAIN_B64: ${{ secrets.KCH_TOKEN_MAIN_B64 }}
+          QUEUE_FILE_ID: ${{ steps.next_ep.outputs.queue_file_id }}
+          QUEUE_FILE_NAME: ${{ steps.next_ep.outputs.queue_file_name }}
+          CONTENT_MODE: ${{ steps.next_ep.outputs.mode }}
         run: |
           if [ -n "$KCH_ACTIVE_BOOK_STATE_B64" ]; then
             mkdir -p "$(dirname 'active_book_state.json')"
