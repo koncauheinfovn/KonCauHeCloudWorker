@@ -1,6 +1,12 @@
 """Dọn sạch 3 tầng (GitHub + Google Drive + temp cục bộ) sau khi render & upload MXH thành công — chỉ giữ mã ID bài đăng trên Drive."""
 import datetime
 import json
+# KCH_POST_UID_AUTO_STAMP
+try:
+    from kch_post_id_registry import ensure_history_post_uids as _kch_stamp_uids
+except Exception:
+    def _kch_stamp_uids(x): return x
+
 import os
 import shutil
 import urllib.request

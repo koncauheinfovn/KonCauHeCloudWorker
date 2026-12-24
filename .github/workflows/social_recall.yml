@@ -1,53 +1,77 @@
-name: "KONCAUHE Social Recall (Thu hồi MXH)"
+name: KONCAUHE Safe Recall (Exact Post UID)
 
 on:
   workflow_dispatch:
     inputs:
-      item_id:
-        description: "Job / Item ID cần thu hồi"
+      post_uid:
+        description: 'Exact post_uid / batch_uid (e.g. KCH-YT-20261224-080512-A1B2C3)'
         required: false
-        default: ""
-      title:
-        description: "Tiêu đề nội dung cần thu hồi trên MXH"
-        required: true
+        default: ''
+      youtube_ids:
+        description: 'Exact YouTube video IDs (comma-separated)'
+        required: false
+        default: ''
+      fb_ids:
+        description: 'Exact Facebook video/post IDs (comma-separated)'
+        required: false
+        default: ''
+      drive_ids:
+        description: 'Exact Google Drive file IDs (comma-separated)'
+        required: false
+        default: ''
       reason:
-        description: "Lý do thu hồi / lỗi đã báo"
+        description: 'Recall reason (audit log only)'
         required: false
-        default: ""
-      channels:
-        description: "Danh sách kênh (phân tách bằng dấu phẩy)"
-        required: false
-        default: "yt_main,yt_shorts,fb_koncauhe,fb_dadong,blogspot_main"
+        default: 'Safe recall by exact post_uid'
+  repository_dispatch:
+    types: [social_recall]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  social-recall:
+  safe_recall:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout worker
         uses: actions/checkout@v4
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.11'
 
-      - name: Install dependencies
-        run: pip install requests google-api-python-client google-auth
+      - name: Install recall dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install google-api-python-client google-auth google-auth-oauthlib requests
 
-      - name: Execute Social Media Recall
+      - name: Execute strict exact-ID recall (no auto-restore)
         env:
-          RECALL_ITEM_ID: ${{ github.event.inputs.item_id }}
-          RECALL_TITLE: ${{ github.event.inputs.title }}
-          RECALL_REASON: ${{ github.event.inputs.reason }}
-          RECALL_CHANNELS: ${{ github.event.inputs.channels }}
-          FB_PAGE_TOKEN_KONCAUHE: ${{ secrets.FB_PAGE_TOKEN_KONCAUHE || secrets.FB_PAGE_ACCESS_TOKEN }}
-          FB_PAGE_TOKEN_DADONG: ${{ secrets.FB_PAGE_TOKEN_DADONG || secrets.FB_PAGE_2_ACCESS_TOKEN }}
-          FB_PAGE_ID_KONCAUHE: ${{ secrets.FB_PAGE_ID_KONCAUHE || secrets.FB_PAGE_ID }}
-          FB_PAGE_ID_DADONG: ${{ secrets.FB_PAGE_ID_DADONG || secrets.FB_PAGE_2_ID }}
-          YT_CLIENT_SECRETS: ${{ secrets.YT_CLIENT_SECRETS }}
-          YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON || secrets.YOUTUBE_TOKEN_JSON }}
-          YT_TOKEN_2_JSON: ${{ secrets.YT_TOKEN_2_JSON || secrets.YOUTUBE_TOKEN_2_JSON }}
-        run: python3 scripts/social_recall_dispatcher.py
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
+          TOKEN_YOUTUBE_JSON: ${{ secrets.TOKEN_YOUTUBE_JSON }}
+          TOKEN_YOUTUBE_2_JSON: ${{ secrets.TOKEN_YOUTUBE_2_JSON }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_TOKEN_KONCAUHE: ${{ secrets.FB_TOKEN_KONCAUHE }}
+          FB_TOKEN_DADONG: ${{ secrets.FB_TOKEN_DADONG }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          PUBLISHED_HISTORY_FILE_ID: ${{ secrets.PUBLISHED_HISTORY_FILE_ID || '1FIL6eTEhbB3SsWxvRsRZ2JmToVpAoItx' }}
+          IN_POST_UID: ${{ github.event.inputs.post_uid || github.event.client_payload.post_uid || '' }}
+          IN_YT_IDS: ${{ github.event.inputs.youtube_ids || github.event.client_payload.youtube_ids || '' }}
+          IN_FB_IDS: ${{ github.event.inputs.fb_ids || github.event.client_payload.fb_ids || '' }}
+          IN_DRV_IDS: ${{ github.event.inputs.drive_ids || github.event.client_payload.drive_ids || '' }}
+          IN_REASON: ${{ github.event.inputs.reason || github.event.client_payload.reason || '' }}
+        run: |
+          python3 github_recall_social.py \
+            --post-uid "$IN_POST_UID" \
+            --youtube-ids "$IN_YT_IDS" \
+            --fb-ids "$IN_FB_IDS" \
+            --drive-ids "$IN_DRV_IDS" \
+            --reason "$IN_REASON"
+
+      - name: Cleanup temp files
+        if: always()
+        run: |
+          rm -f recall_audit_log.json

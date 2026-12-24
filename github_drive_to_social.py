@@ -109,6 +109,12 @@ import os
 import unicodedata
 import re
 import json
+# KCH_POST_UID_AUTO_STAMP
+try:
+    from kch_post_id_registry import ensure_history_post_uids as _kch_stamp_uids
+except Exception:
+    def _kch_stamp_uids(x): return x
+
 import logging
 import tempfile
 import subprocess
