@@ -1,0 +1,20 @@
+{
+  "schema_version": "ASSET_RETENTION_POLICY_V5",
+  "permanent_protected": [
+    "00_Brand_Assets",
+    "bai06"
+  ],
+  "retain_after_publish": [
+    "master_json_v3",
+    "ocr_source_text",
+    "final_audio",
+    "generated_images_16x9_9x16",
+    "final_mp4_within_retention_window"
+  ],
+  "auto_purge_only_after_verified_publish": [
+    "temp_cache",
+    "6mb_chunks",
+    "github_runner_scratch"
+  ],
+  "never_delete_last_unique_copy": true
+}

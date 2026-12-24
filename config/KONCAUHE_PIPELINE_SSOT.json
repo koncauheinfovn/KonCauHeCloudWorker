@@ -1,22 +1,37 @@
 {
-  "schema_version": "KONCAUHE_PIPELINE_SSOT_V4",
-  "updated_at_vn": "2026-12-24 10:36:00+07:00",
+  "schema_version": "KONCAUHE_PIPELINE_SSOT_V5",
+  "pipeline_version": "5.0.0",
+  "updated_at_vn": "2026-12-24 10:46:00+07:00",
+  "drive_ssot_id": "1YKQJ-ILXNm0BgqJixnuon0IdslTquVGg",
+  "screen_command_config_id": "136ctV_VRCcklmW4OL4j5Zk81D7a9ORey",
   "orchestration_owner": "GEMINI",
   "allow_github_image_gen": false,
   "allow_raw_docx_bypass": false,
-  "ubuntu_auto_dispatcher_mode": "WAITING_FOR_GEMINI_PRODUCTION",
-  "strict_sheets_order": true,
-  "audiostory_next_ky": 6,
-  "karaoke_next_bai": 6,
-  "drive_ssot_id": "1SrdjngoLZ0hUuwyD9nstzL1MCxPmwjvz",
-  "ordered_steps": [
-    "STEP_01_CONFIG_AND_HISTORY_GATE",
-    "STEP_02_PURPOSE_AND_MIXING_ROUTING",
-    "STEP_03_VERBATIM_SOURCE_AND_OCR",
-    "STEP_04_PRONUNCIATION_AND_FORBIDDEN_FILTER",
-    "STEP_05_GEMINI_ASSETS_SEPARATE_16X9_9X16",
-    "STEP_06_4STAGE_HANDOVER_JSON_AND_SOCIAL_POSTS",
-    "STEP_07_GITHUB_FFMPEG_PUBLISH_AND_RECORD",
-    "STEP_08_3TIER_PURGE_OR_EXACT_ID_RECALL"
+  "handover_gates": [
+    "WAITING_FOR_GEMINI_PRODUCTION",
+    "GEMINI_PRODUCTION_COMPLETED",
+    "ASSET_VALIDATION_PASSED",
+    "READY_FOR_GITHUB_RENDER"
+  ],
+  "current_gate": "WAITING_FOR_GEMINI_PRODUCTION",
+  "publication_id_keys": [
+    "youtube_ch1_id",
+    "youtube_ch2_id",
+    "fb_kch_id",
+    "fb_dd_id"
+  ],
+  "engines": [
+    "AUDIO_STORY_ENGINE",
+    "KARAOKE_ENGINE"
+  ],
+  "manifests": [
+    "PIPELINE_VERSION.json",
+    "ASSET_MANIFEST.json",
+    "SCENE_MANIFEST.json",
+    "RENDER_MANIFEST.json",
+    "CHECKSUM_MANIFEST.json",
+    "ERROR_RECOVERY_LOG.json",
+    "ASSET_RETENTION_POLICY.json",
+    "KARAOKE_TIMING_MANIFEST.json"
   ]
 }
