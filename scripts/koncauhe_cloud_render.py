@@ -744,7 +744,7 @@ def main():
     _draft_text, _draft_name, _draft_data = _load_gemini_pro_draft_from_drive(drive, target_ky, work)
     if _draft_text:
         print(f"[DRAFT PRIORITY] Using Gemini Pro verified draft from Drive: {_draft_name} ({len(_draft_text)} chars) — skipping PDF OCR / Tesseract.")
-        _ep_tag = f"Kỳ {target_ky}"
+        _j_ky = ((_draft_data.get("ky") if _draft_data.get("ky") not in (None, "", 0, "0") else _draft_data.get("episode_number")) if isinstance(_draft_data, dict) else None); target_ky = int(_j_ky) if str(_j_ky or "").strip().isdigit() else target_ky; _ep_ttl = str((_draft_data.get("episode_title") or _draft_data.get("title") or "") if isinstance(_draft_data, dict) else "").strip(); entry["name"] = (_ep_ttl if _ep_ttl else entry.get("name", "")); _ep_tag = f"Kỳ {target_ky}"
         full_script = sanitize_text(_draft_text)
     else:
         pdf_path = os.path.join(work, "source.pdf")
@@ -815,7 +815,7 @@ def main():
             _pro_scenes.append({
                 "text": _wi_tts,
                 "prompt_16x9": str(_p0.get("prompt_16x9") or _p0.get("image_prompt") or f"Central Highlands Vietnam K'Ho traditional oil painting, {book['book_title']}, warm morning light, no text"),
-                "prompt_9x16": str(_p0.get("prompt_9x16") or _p0.get("image_prompt") or f"Vertical Central Highlands Vietnam K'Ho traditional oil painting, {book['book_title']}, warm morning light, no text"), "audio_drive_id": str(_d_st.get("intro_audio_drive_id") or _d_st.get("work_intro_audio_drive_id") or _p0.get("audio_drive_id") or _p0.get("voice_audio_drive_id") or _p0.get("prebuilt_audio_drive_id") or _p0.get("tts_audio_drive_id") or "").strip(), "audio_filename": str(_d_st.get("intro_audio_filename") or _p0.get("audio_filename") or "").strip(),
+                "prompt_9x16": str(_p0.get("prompt_9x16") or _p0.get("image_prompt") or f"Vertical Central Highlands Vietnam K'Ho traditional oil painting, {book['book_title']}, warm morning light, no text"), "audio_drive_id": str(_d_st.get("stage_B_work_intro_audio_id") or ((_draft_data.get("audio_config") or {}) if isinstance(_draft_data, dict) else {}).get("work_intro_audio_id") or _d_st.get("intro_audio_drive_id") or _d_st.get("work_intro_audio_drive_id") or _p0.get("prebuilt_audio_file_id") or _p0.get("audio_file_id") or _p0.get("audio_drive_id") or _p0.get("voice_audio_drive_id") or _p0.get("prebuilt_audio_drive_id") or _p0.get("tts_audio_drive_id") or "").strip(), "audio_filename": str(_d_st.get("intro_audio_filename") or _p0.get("audio_filename") or "").strip(),
             })
         for _idx_s, _sc in enumerate(_sc_raw):
             if not isinstance(_sc, dict):
@@ -828,7 +828,7 @@ def main():
                 "text": _st,
                 "prompt_16x9": str(_sc.get("prompt_16x9") or _sc.get("image_prompt") or _base_p),
                 "prompt_9x16": str(_sc.get("prompt_9x16") or _sc.get("image_prompt") or _base_p),
-                "audio_drive_id": str(_sc.get("audio_drive_id") or _sc.get("voice_audio_drive_id") or _sc.get("prebuilt_audio_drive_id") or _sc.get("tts_audio_drive_id") or "").strip(), "voice_audio_drive_id": str(_sc.get("voice_audio_drive_id") or "").strip(), "prebuilt_audio_drive_id": str(_sc.get("prebuilt_audio_drive_id") or "").strip(), "tts_audio_drive_id": str(_sc.get("tts_audio_drive_id") or "").strip(), "audio_filename": str(_sc.get("audio_filename") or "").strip(),
+                "audio_drive_id": str(_sc.get("prebuilt_audio_file_id") or _sc.get("audio_file_id") or _sc.get("audio_drive_id") or _sc.get("voice_audio_drive_id") or _sc.get("prebuilt_audio_drive_id") or _sc.get("tts_audio_drive_id") or "").strip(), "prebuilt_audio_file_id": str(_sc.get("prebuilt_audio_file_id") or "").strip(), "audio_file_id": str(_sc.get("audio_file_id") or "").strip(), "voice_audio_drive_id": str(_sc.get("voice_audio_drive_id") or "").strip(), "prebuilt_audio_drive_id": str(_sc.get("prebuilt_audio_drive_id") or "").strip(), "tts_audio_drive_id": str(_sc.get("tts_audio_drive_id") or "").strip(), "audio_filename": str(_sc.get("audio_filename") or "").strip(),
                 "image_drive_id": str(_sc.get("image_drive_id") or _sc.get("image_16x9_drive_id") or _sc.get("image_16_9_drive_id") or _sc.get("image_16x9_id") or "").strip(),
                 "image_9x16_drive_id": str(_sc.get("image_9x16_drive_id") or _sc.get("image_9_16_drive_id") or _sc.get("image_9x16_id") or "").strip(),
                 "voice_name": str(_sc.get("voice_name") or "Orus").strip(),
@@ -839,7 +839,7 @@ def main():
             _pro_scenes.append({
                 "text": _nxt_tts,
                 "prompt_16x9": str(_plast.get("prompt_16x9") or _plast.get("image_prompt") or f"Sunset over Central Highlands Vietnam mountains, serene oil painting, no text"),
-                "prompt_9x16": str(_plast.get("prompt_9x16") or _plast.get("image_prompt") or f"Vertical sunset over Central Highlands Vietnam mountains, serene oil painting, no text"), "audio_drive_id": str(_d_st.get("outro_audio_drive_id") or _d_st.get("next_episode_audio_drive_id") or _draft_data.get("outro_audio_drive_id") or _plast.get("audio_drive_id") or _plast.get("voice_audio_drive_id") or _plast.get("prebuilt_audio_drive_id") or _plast.get("tts_audio_drive_id") or "").strip(), "audio_filename": str(_d_st.get("outro_audio_filename") or _draft_data.get("outro_audio_filename") or _plast.get("audio_filename") or "").strip(),
+                "prompt_9x16": str(_plast.get("prompt_9x16") or _plast.get("image_prompt") or f"Vertical sunset over Central Highlands Vietnam mountains, serene oil painting, no text"), "audio_drive_id": str(_d_st.get("stage_D_outro_audio_id") or ((_draft_data.get("audio_config") or {}) if isinstance(_draft_data, dict) else {}).get("outro_blessing_audio_id") or ((_draft_data.get("outro_blessing") or {}) if isinstance(_draft_data, dict) else {}).get("prebuilt_audio_file_id") or ((_draft_data.get("outro_blessing") or {}) if isinstance(_draft_data, dict) else {}).get("audio_file_id") or _d_st.get("outro_audio_drive_id") or _d_st.get("next_episode_audio_drive_id") or _draft_data.get("outro_audio_drive_id") or _plast.get("prebuilt_audio_file_id") or _plast.get("audio_file_id") or _plast.get("audio_drive_id") or _plast.get("voice_audio_drive_id") or _plast.get("prebuilt_audio_drive_id") or _plast.get("tts_audio_drive_id") or "").strip(), "audio_filename": str(_d_st.get("outro_audio_filename") or _draft_data.get("outro_audio_filename") or _plast.get("audio_filename") or "").strip(),
             })
     else:
         _chunks = _pro_split(full_script, max_chars=820)
@@ -929,7 +929,7 @@ def main():
     if not _is_karaoke_pkg:
         for _i, _sc in enumerate(_pro_scenes, 1):
             _wav = Path(_scene_dir) / f"scene_{_i:02d}.wav"
-            _ok_t = False; _pre_aid = str(_sc.get("audio_drive_id") or _sc.get("voice_audio_drive_id") or _sc.get("prebuilt_audio_drive_id") or _sc.get("tts_audio_drive_id") or "").strip(); _pre_afn = str(_sc.get("audio_filename") or "").strip(); _strict_gemini_audio = isinstance(_draft_data, dict) and ((_draft_data.get("allow_github_tts_gen") is False) or bool(_draft_data.get("strict_gemini_prebuilt_audio")))
+            _ok_t = False; _pre_aid = str(_sc.get("prebuilt_audio_file_id") or _sc.get("audio_file_id") or _sc.get("audio_drive_id") or _sc.get("voice_audio_drive_id") or _sc.get("prebuilt_audio_drive_id") or _sc.get("tts_audio_drive_id") or "").strip(); _pre_afn = str(_sc.get("audio_filename") or "").strip(); _strict_gemini_audio = isinstance(_draft_data, dict) and ((_draft_data.get("allow_github_tts_gen") is False) or bool(_draft_data.get("strict_gemini_prebuilt_audio")))
             if _pre_aid or (_pre_afn and isinstance(assets, dict) and assets.get(_pre_afn) and os.path.exists(str(assets[_pre_afn]))):
                 _ok_t = (_kch_dl_prebuilt(drive, _pre_aid, _wav) if _pre_aid else (bool(__import__("shutil").copy2(str(assets[_pre_afn]), str(_wav))) and _wav.exists() and _wav.stat().st_size > 1000))
                 if _ok_t:
