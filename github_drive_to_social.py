@@ -461,9 +461,9 @@ def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
 # === KCH_SOCIAL_HISTORY_CLEANUP_V2_END ===
 
 
-def _kch_sheets_get_retry(sheets_svc, spreadsheet_id, range_name, max_tries=6):
+def _kch_sheets_get_retry(sheets_svc, spreadsheet_id, range_name, max_tries=4):
     import time as _t_rt
-    waits = [4, 8, 15, 25, 45, 65]
+    waits = [15, 35, 65]
     for _attempt in range(max_tries):
         try:
             return sheets_svc.spreadsheets().values().get(
@@ -471,12 +471,12 @@ def _kch_sheets_get_retry(sheets_svc, spreadsheet_id, range_name, max_tries=6):
             ).execute()
         except Exception as _err:
             _msg = str(_err)
-            if ("429" in _msg or "RATE_LIMIT_EXCEEDED" in _msg or "Quota exceeded" in _msg) and _attempt < max_tries - 1:
+            if ("429" in _msg or "RATE_LIMIT_EXCEEDED" in _msg or "ReadRequestsPerMinutePerUser" in _msg or "Quota exceeded" in _msg or getattr(getattr(_err, "resp", None), "status", None) == 429) and _attempt < max_tries - 1:
                 _w = waits[_attempt]
                 print(f"[SHEETS 429 RETRY {_attempt+1}/{max_tries}] Doi {_w}s roi doc lai {range_name}...")
                 _t_rt.sleep(_w)
                 continue
-            if "429" in _msg or "RATE_LIMIT_EXCEEDED" in _msg:
+            if "429" in _msg or "RATE_LIMIT_EXCEEDED" in _msg or "ReadRequestsPerMinutePerUser" in _msg or "Quota exceeded" in _msg or getattr(getattr(_err, "resp", None), "status", None) == 429:
                 print(f"[SHEETS 429 FALLBACK] Bo qua doc {range_name} sau {max_tries} lan thu, dung PUBLISHED_HISTORY.json.")
                 return {"values": []}
             raise
@@ -614,7 +614,7 @@ def update_schedule(sheets, stem: str, yt_done: bool = False, fb_done: bool = Fa
     if not ky:
         return
     ky_num = int(ky.replace("ky", ""))
-    res = sheets.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="SCHEDULE!A1:K30").execute()
+    res = _kch_sheets_get_retry(sheets, SHEET_ID, "SCHEDULE!A1:K30")
     now_vn = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M VN")
     for idx, row in enumerate(res.get("values", []), start=1):
         ep = row[4] if len(row) > 4 else ""
