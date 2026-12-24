@@ -642,7 +642,10 @@ GEMINI_TTS_MODELS = [
     "gemini-2.5-pro-preview-tts",
 ]
 def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
-    """V4 Permanent TTS: verified 2.5 TTS models, 520-char safe chunks, 90s timeout, per-chunk RPM backoff, safe inlineData scan."""
+    """V4 Permanent TTS: verified 2.5 TTS models, 520-char safe chunks, 90s timeout, fail-fast HTTP_429 -> edge-tts."""
+    if globals().get("_GEMINI_TTS_DISABLED_FOR_RUN", False):
+        print("[PRO TTS V4] Gemini TTS disabled for this run (HTTP_429), falling back immediately to edge-tts", flush=True)
+        return False
     import time as _t4, json as _j4, base64 as _b4, urllib.request as _ur4, urllib.error as _ue4
     from pathlib import Path as _P4
 
@@ -657,7 +660,7 @@ def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
     for idx, ch in enumerate(chunks):
         ok = False
         last_err = ""
-        for round_idx, wait_s in enumerate((0, 10, 25, 50, 80)):
+        for round_idx, wait_s in enumerate((0, 2)):
             if wait_s > 0:
                 print(f"[PRO TTS V4] Chunk {idx+1}/{len(chunks)} backoff {wait_s}s (last={last_err})", flush=True)
                 _t4.sleep(wait_s)
@@ -694,7 +697,12 @@ def generate_tts_orus_pro(text, out_wav, api_key, voice_name="Orus"):
                     except _ue4.HTTPError as e:
                         last_err = f"{m}:HTTP_{e.code}"
                         if e.code == 429:
-                            _t4.sleep(4)
+                            if m == "gemini-2.5-pro-preview-tts":
+                                _t4.sleep(2)
+                                globals()["_GEMINI_TTS_DISABLED_FOR_RUN"] = True
+                                print(f"[PRO TTS V4 ERR] Chunk {idx+1}/{len(chunks)} {last_err} -> disabling Gemini TTS for this run, falling back immediately to edge-tts", flush=True)
+                                return False
+                            _t4.sleep(2)
                     except Exception as e:
                         last_err = f"{m}:{str(e)[:60]}"
                         _t4.sleep(2)
