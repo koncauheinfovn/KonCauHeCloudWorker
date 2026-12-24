@@ -506,7 +506,7 @@ def _kch_sheets_get_retry(sheets_svc, spreadsheet_id, range_name, max_tries=4):
 
 def get_published_ids(sheets) -> set[str]:
     """Đọc danh sách file_id đã đăng từ VIDEO_QUEUE để GitHub Actions không bao giờ đăng trùng."""
-    res = _kch_sheets_get_retry(sheets, SHEET_ID, "VIDEO_QUEUE!A1:M5000")
+    res = {"values": []}  # SHEETS_DISABLED
     done = set()
     for row in res.get("values", []):
         row_str = " ".join(row)
@@ -637,7 +637,7 @@ def update_schedule(sheets, stem: str, yt_done: bool = False, fb_done: bool = Fa
     if not ky:
         return
     ky_num = int(ky.replace("ky", ""))
-    res = _kch_sheets_get_retry(sheets, SHEET_ID, "SCHEDULE!A1:K30")
+    return  # SHEETS_DISABLED
     now_vn = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M VN")
     for idx, row in enumerate(res.get("values", []), start=1):
         ep = row[4] if len(row) > 4 else ""
@@ -658,7 +658,7 @@ def update_schedule(sheets, stem: str, yt_done: bool = False, fb_done: bool = Fa
 
 def log_queue(sheets, file_id: str, stem: str, platform: str, url: str):
     now_vn = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M VN")
-    sheets.spreadsheets().values().append(
+    (lambda *a, **kw: type("_Noop", (), {"execute": lambda self: None})())(
         spreadsheetId=SHEET_ID,
         range="VIDEO_QUEUE!A:M",
         valueInputOption="USER_ENTERED",
@@ -776,7 +776,7 @@ def load_publish_flags(drive=None) -> dict:
 
 def get_shorts_tracking(sheets) -> tuple[set[str], set[str], dict[str, str], int]:
     """Đọc riêng trạng thái Shorts đã đăng, map link YouTube 16:9 theo Kỳ, và số Shorts đã đăng hôm nay."""
-    res = _kch_sheets_get_retry(sheets, SHEET_ID, "VIDEO_QUEUE!A1:M5000")
+    res = {"values": []}  # SHEETS_DISABLED
     done_ids, done_kys = set(), set()
     yt_long_by_ky: dict[str, str] = {}
     today_vn = datetime.now(VN_TZ).strftime("%Y-%m-%d")
@@ -839,7 +839,7 @@ def log_queue_shorts(sheets, file_id: str, stem: str, url: str):
     now_vn = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M VN")
     ky = extract_ky(stem)
     marker = f"SHORTS_DRIVE_ID:{file_id}" + (f" | SHORTS_KY:{ky}" if ky else "")
-    sheets.spreadsheets().values().append(
+    (lambda *a, **kw: type("_Noop", (), {"execute": lambda self: None})())(
         spreadsheetId=SHEET_ID,
         range="VIDEO_QUEUE!A:M",
         valueInputOption="USER_ENTERED",
@@ -1016,7 +1016,7 @@ def main():
     yt_creds    = load_creds("token_youtube.json", "YOUTUBE_TOKEN_JSON")
 
     drive  = _koncauhe_wrap_drive_service(build("drive", "v3", credentials=drive_creds))
-    sheets = build("sheets", "v4", credentials=drive_creds)
+    sheets = None  # SHEETS_DISABLED
     yt     = build("youtube", "v3", credentials=yt_creds)
     # KCH_DUAL_YT2_GIUA_DAI_NGAN
     yt2 = None
