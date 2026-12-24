@@ -115,9 +115,9 @@ jobs:
           except Exception as exc:
               print(f"[AUTO-QUEUE] Progress sync note: {exc}")
 
-          q = f"'{QUEUE_FOLDER}' in parents and name contains 'RENDER_NOW_' and name contains '.json' and trashed = false"
+          q = f"'{QUEUE_FOLDER}' in parents and (name contains 'RENDER_NOW_' or name contains 'KARAOKE_') and name contains '.json' and trashed = false"
           res = drv.files().list(q=q, orderBy="modifiedTime desc", pageSize=15, fields="files(id,name,modifiedTime)").execute()
-          files = [f for f in res.get("files", []) if not f["name"].startswith("DONE_")]
+          files = [f for f in res.get("files", []) if not f["name"].startswith(("DONE_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
 
           chosen = None
           chosen_data = None
