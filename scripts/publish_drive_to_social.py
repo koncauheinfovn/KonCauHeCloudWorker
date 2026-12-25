@@ -72,7 +72,7 @@ def get_or_create_playlist(yt, title: str) -> str:
     created = yt.playlists().insert(
         part="snippet,status",
         body={
-            "snippet": {"title": title, "description": "Loạt AudioStory Tiểu thuyết Điều Cha Ông Không Thể Ngờ Tới — KONCAUHE.INFO.VN"},
+            "snippet": {"title": title, "description": f"Danh sách phát {title} — KONCAUHE.INFO.VN"},
             "status": {"privacyStatus": "public"},
         },
     ).execute()
@@ -160,21 +160,33 @@ def _kch_norm_pl_key(s: str) -> str:
 
 
 def _kch_detect_book_title(yt_title: str) -> str:
-    import json as _json, re as _re
-    # Ưu tiên lấy tên sách đang chọn trong active_book_state.json
-    for p in (BASE / "active_book_state.json", BASE / "data" / "active_book_state.json"):
-        if p.exists():
-            try:
-                d = _json.loads(p.read_text(encoding="utf-8"))
-                bt = (d.get("book_title") or d.get("title") or d.get("active_book_name") or "").strip()
-                if bt:
-                    return bt
-            except Exception:
-                pass
-    # Fallback: tách phần tên sách từ tiêu đề video (bỏ Kỳ N / Tập N)
-    t = _re.sub(r"^(?:kỳ|ky|tập|tap)\s*\d+\s*[:•\-—|]*\s*", "", str(yt_title or "").strip(), flags=_re.I)
-    parts = _re.split(r"\s*[—|]\s*", t)
-    return (parts[0] if parts and parts[0] else "KONCAUHE AudioStory").strip()[:95]
+    import json as _json, os as _os, re as _re
+    explicit_pl = (_os.environ.get("KCH_PLAYLIST_TITLE") or "").strip()
+    if explicit_pl:
+        return explicit_pl[:95]
+    raw = str(yt_title or "").strip()
+    low = raw.lower()
+    if any(k in low for k in ("karaoke", "thánh ca", "thanh ca")):
+        return "Karaoke Thánh Ca K'Ho — KONCAUHE"
+    if any(k in low for k in ("hòa tấu", "hoa tau", "không lời", "khong loi", "instrumental")):
+        return "Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE"
+    if any(k in low for k in ("yalyau", "truyện cổ", "truyen co")):
+        return "Yalyau — Truyện Cổ K'Ho & Tây Nguyên — KONCAUHE"
+    is_book_ep = bool(_re.match(r"^(?:kỳ|ky|tập|tap)\s*\d+", raw, flags=_re.I)) or ("điều cha ông" in low) or ("dieu cha ong" in low)
+    if is_book_ep:
+        for fp in (BASE / "active_book_state.json", BASE / "data" / "active_book_state.json"):
+            if fp.exists():
+                try:
+                    d = _json.loads(fp.read_text(encoding="utf-8"))
+                    bt = (d.get("book_title") or d.get("title") or d.get("active_book_name") or "").strip()
+                    if bt:
+                        return bt[:95]
+                except Exception:
+                    pass
+        t = _re.sub(r"^(?:kỳ|ky|tập|tap)\s*\d+\s*[:•\-—|]*\s*", "", raw, flags=_re.I)
+        parts = _re.split(r"\s*[—|]\s*", t)
+        return (parts[0] if parts and parts[0] else "KONCAUHE AudioStory").strip()[:95]
+    return "Tản Văn & Văn Hóa Bản Địa — KONCAUHE"
 
 
 def ensure_single_book_playlist(yt, book_title: str) -> str:
