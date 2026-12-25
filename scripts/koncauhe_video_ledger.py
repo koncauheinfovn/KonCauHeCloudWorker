@@ -379,3 +379,50 @@ def purge_drive_and_github_for_video_id(
         "status": rec["status"],
         "recalled_at_vn": rec["recalled_at_vn"],
     }
+
+
+def unlock_published_history_for_video_id(drive, queue_folder_id: str, kch_video_id: str) -> dict:
+    """Remove recalled kch_video_id records and their stems from PUBLISHED_HISTORY.json on Drive."""
+    import io, json
+    from googleapiclient.http import MediaIoBaseDownload, MediaInMemoryUpload
+
+    kch_id = (kch_video_id or "").strip()
+    if not kch_id:
+        return {"ok": False, "reason": "empty_kch_video_id"}
+    q = f"'{queue_folder_id}' in parents and name = 'PUBLISHED_HISTORY.json' and trashed = false"
+    files = drive.files().list(q=q, fields="files(id,name)", pageSize=5).execute().get("files", [])
+    if not files:
+        return {"ok": False, "reason": "PUBLISHED_HISTORY.json not found"}
+    fid = files[0]["id"]
+    buf = io.BytesIO()
+    dl = MediaIoBaseDownload(buf, drive.files().get_media(fileId=fid))
+    done = False
+    while not done:
+        _, done = dl.next_chunk()
+    data = json.loads(buf.getvalue().decode("utf-8"))
+
+    old_records = data.get("records") or []
+    removed_stems = set()
+    kept_records = []
+    for r in old_records:
+        if isinstance(r, dict) and str(r.get("kch_video_id") or "").strip() == kch_id:
+            st = str(r.get("stem") or "").strip()
+            if st:
+                removed_stems.add(st)
+        else:
+            kept_records.append(r)
+
+    removed_cnt = len(old_records) - len(kept_records)
+    if removed_cnt > 0:
+        data["records"] = kept_records
+        if removed_stems and isinstance(data.get("published_stems"), list):
+            data["published_stems"] = [s for s in data["published_stems"] if s not in removed_stems]
+        media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
+        drive.files().update(fileId=fid, media_body=media).execute()
+
+    return {
+        "ok": True,
+        "kch_video_id": kch_id,
+        "removed_records": removed_cnt,
+        "removed_stems": sorted(removed_stems),
+    }
