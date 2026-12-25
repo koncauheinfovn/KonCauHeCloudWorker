@@ -13,11 +13,11 @@ CLOSING_BLESSING = (
     "— Xin Đấng Emmanuel luôn ở cùng quý khán thính giả."
 )
 
-TARGET_KARAOKE_TITLE = "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3)"
-MERGE_SOURCE_KEYS = {"karaoke thanh ca", "karaoke thanh ca k ho"}
+TARGET_KARAOKE_TITLE = "Karaoke Thánh Ca K'Ho — KONCAUHE"
+MERGE_SOURCE_KEYS = {"karaoke thanh ca", "karaoke thanh ca k ho", "karaoke thanh ca k ho jongro yang", "jongro yang ca tung chua tap 3", "jong ro yang ca tung chua tap 3", "jongro yang ca tung chua tap 4", "jongro yang tap 3", "jongro yang tap 4"}
 
 PLAYLIST_SPEC = {
-    "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3)": {
+    "Karaoke Thánh Ca K'Ho — KONCAUHE": {
         "aliases": [
             "jongro yang ca tung chua tap 3",
             "jong ro yang ca tung chua tap 3",
