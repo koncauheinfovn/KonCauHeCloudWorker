@@ -855,6 +855,20 @@ _KCH_CLOSING_BLESSING = (
 )
 
 _KCH_BOOK_CATALOG = {
+    "Karaoke Thánh Ca K'Ho — KONCAUHE": {
+        "aliases": [
+            "karaoke thanh ca k ho koncauhe",
+            "karaoke thanh ca k ho jongro yang",
+            "karaoke thanh ca k ho",
+            "karaoke thanh ca",
+            "jongro yang ca tung chua tap 3",
+            "jong ro yang ca tung chua tap 3",
+            "jongro yang ca tung chua tap 4",
+            "jongro yang tap 3",
+            "jongro yang tap 4",
+        ],
+        "desc": "Tuyển tập Karaoke Thánh Ca K'Ho — KONCAUHE do hệ thống KONCAUHE.INFO.VN biên tập và sản xuất trọn bộ. " + _KCH_CLOSING_BLESSING + " #KonCauHe #KonCauHeInfoVn #JongRoYang #CaTungChua #KaraokeThanhCa #ThanhCaKHo #TayNguyen",
+    },
     "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3)": {
         "aliases": [
             "jongro yang ca tung chua tap 3",
@@ -981,13 +995,7 @@ def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
     if any(k in combined for k in (
         "karaoke", "jongro", "jong ro", "ca tung chua", "thanh ca", "tap3 bai", "tap4 bai"
     )):
-        m_tap = re.search(r"\btap\s*([0-9]+)\b", combined)
-        if m_tap:
-            tap_num = m_tap.group(1)
-            return f"JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập {tap_num})"
-        if "tap4" in combined:
-            return "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 4)"
-        return "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3)"
+        return "Karaoke Thánh Ca K'Ho — KONCAUHE"
 
     # 2. Tieu thuyet Dieu Cha Ong Khong The Ngo Toi
     if any(k in combined for k in ("dieu cha ong", "kien toan niem tin", "tieu thuyet")):
