@@ -129,7 +129,9 @@ jobs:
                   continue
               sv = str(data.get("schema_version", ""))
               st = str(data.get("status", ""))
-              ep_num = str(data.get("episode", {}).get("number") or data.get("episode_number") or data.get("ky") or "0")
+              ep_raw = data.get("episode")
+              ep_dict = ep_raw if isinstance(ep_raw, dict) else {}
+              ep_num = str(ep_dict.get("number") or data.get("episode_number") or data.get("ky") or "0")
               sv_ok = ("3." in sv) or ("GEMINI" in sv.upper())
               if input_ky and input_ky != "0":
                   if ep_num == input_ky and sv_ok:
@@ -142,13 +144,42 @@ jobs:
 
           if chosen and chosen_data:
               ep = chosen_data.get("episode", {}) if isinstance(chosen_data.get("episode"), dict) else {}
-              is_k = ("KARAOKE" in str(chosen_data.get("mode") or chosen_data.get("content_type") or chosen["name"]).upper())
-              ky_num = str(ep.get("number") or chosen_data.get("episode_number") or chosen_data.get("ky") or input_ky or "0")
-              ep_title = ep.get("chapter_title") or ep.get("full_title") or chosen_data.get("song_title_original") or chosen_data.get("title") or (f"Bài {ky_num}" if is_k else f"Kỳ {ky_num}")
-              next_code = ep.get("next_episode_code") or chosen_data.get("next_karaoke_code") or (f"Bài {int(ky_num)+1:02d}" if is_k else f"Kỳ {int(ky_num)+1:02d}")
-              next_title = ep.get("next_episode_title") or chosen_data.get("next_karaoke_title") or "Tiếp theo"
-              book_title = (chosen_data.get("collection_title") if is_k else None) or chosen_data.get("book", {}).get("title", "Điều Cha Ông Không Thể Ngờ Tới")
-              print(f"[AUTO-QUEUE] Found ready job: {chosen['name']} -> Kỳ {ky_num}: {ep_title}")
+              mode_str = str(chosen_data.get("mode") or chosen_data.get("content_type") or chosen["name"]).upper()
+              is_k = ("KARAOKE" in mode_str)
+              is_rn = (not is_k) and (
+                  bool(chosen_data.get("is_render_now"))
+                  or ("RENDER_NOW" in str(chosen_data.get("episode") or "").upper())
+                  or ("RENDER_NOW" in str(chosen_data.get("content_type") or "").upper())
+                  or (chosen["name"].startswith("RENDER_NOW_") and not ep.get("number") and not chosen_data.get("ky"))
+              )
+              ky_num = str(ep.get("number") or chosen_data.get("episode_number") or chosen_data.get("ky") or ("" if is_rn else input_ky) or "0")
+              ky_int = int(ky_num) if ky_num.isdigit() else 0
+              if is_k:
+                  ep_title = ep.get("chapter_title") or ep.get("full_title") or chosen_data.get("song_title_original") or chosen_data.get("title") or f"Bài {ky_int:02d}"
+                  unit_label = f"Bài {ky_int:02d}"
+                  display_title = ep_title if ep_title.upper().startswith(("BÀI ", f"{ky_int:02d}.")) else f"{unit_label}: {ep_title}"
+                  next_code = ep.get("next_episode_code") or chosen_data.get("next_karaoke_code") or f"Bài {ky_int+1:02d}"
+                  next_title = ep.get("next_episode_title") or chosen_data.get("next_karaoke_title") or "Tiếp theo"
+                  book_title = chosen_data.get("collection_title") or "Karaoke Thánh Ca K'Ho — KONCAUHE"
+                  cat_label = "KARAOKE"
+              elif is_rn:
+                  ep_title = chosen_data.get("title") or ep.get("full_title") or ep.get("chapter_title") or chosen["name"]
+                  unit_label = ep_title
+                  display_title = ep_title
+                  next_code = ""
+                  next_title = ""
+                  book_title = chosen_data.get("purpose_name") or chosen_data.get("purpose") or "Tản Văn & Văn Hóa Bản Địa — KONCAUHE"
+                  cat_label = "RENDER_NOW"
+              else:
+                  ep_title = ep.get("chapter_title") or ep.get("full_title") or chosen_data.get("title") or f"Kỳ {ky_num}"
+                  unit_label = f"Kỳ {ky_num}"
+                  display_title = f"Kỳ {ky_num}: {ep_title}"
+                  next_code = ep.get("next_episode_code") or f"Kỳ {ky_int+1:02d}"
+                  next_title = ep.get("next_episode_title") or "Tiếp theo"
+                  book_obj = chosen_data.get("book") if isinstance(chosen_data.get("book"), dict) else {}
+                  book_title = book_obj.get("title") or "Điều Cha Ông Không Thể Ngờ Tới"
+                  cat_label = "AUDIOSTORY"
+              print(f"[AUTO-QUEUE] Found ready job: {chosen['name']} -> [{cat_label}] {display_title}")
               now_vn = (datetime.datetime.utcnow() + datetime.timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S +07:00")
               prog = {
                   "schema_version": "KONCAUHE_LIVE_PIPELINE_PROGRESS_V1",
@@ -156,21 +187,21 @@ jobs:
                   "overall_percent": 60,
                   "active_job": {
                       "book": book_title,
-                      "ky": int(ky_num),
-                      "title": f"Kỳ {ky_num}: {ep_title}",
-                      "category": ("KARAOKE" if is_k else "AUDIOSTORY"),
+                      "ky": ky_int,
+                      "title": display_title,
+                      "category": cat_label,
                       "engine_mode": "KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1"
                   },
                   "next_job": {
-                      "ky": int(ky_num) + 1,
+                      "ky": (0 if is_rn else ky_int + 1),
                       "slot": "Auto",
-                      "title": f"{next_code}: {next_title}",
-                      "display": f"{next_code} · {next_title}"
+                      "title": (f"{next_code}: {next_title}" if next_code else ""),
+                      "display": (f"{next_code} · {next_title}" if next_code else "")
                   },
                   "stages": {
-                      "gemini": {"label": "GEMINI", "state": "COMPLETED", "percent": 100, "detail": f"Hoàn tất tài nguyên Kỳ {ky_num}."},
-                      "drive": {"label": "GOOGLE DRIVE", "state": "COMPLETED", "percent": 100, "detail": f"Đã lưu đủ tài nguyên & lệnh Kỳ {ky_num}."},
-                      "github": {"label": "GITHUB ACTIONS", "state": "RUNNING", "percent": 30, "detail": f"Tự động ghép FFmpeg-Only 16:9 & 9:16 Kỳ {ky_num}..."},
+                      "gemini": {"label": "GEMINI", "state": "COMPLETED", "percent": 100, "detail": f"Hoàn tất tài nguyên {unit_label}."},
+                      "drive": {"label": "GOOGLE DRIVE", "state": "COMPLETED", "percent": 100, "detail": f"Đã lưu đủ tài nguyên & lệnh {unit_label}."},
+                      "github": {"label": "GITHUB ACTIONS", "state": "RUNNING", "percent": 30, "detail": f"Tự động ghép FFmpeg-Only 16:9 & 9:16 {unit_label}..."},
                       "mxh": {"label": "MXH", "state": "PENDING", "percent": 0, "yt_done": False, "fb_done": False, "detail": "Chờ ghép xong để tự động xuất bản 6 đích."}
                   }
               }
