@@ -41,6 +41,7 @@ jobs:
             echo "Downloading Audiveris: $DEB_URL"
             curl -L -o /tmp/audiveris_deb/audiveris.deb "$DEB_URL"
           fi
+          sudo mkdir -p /usr/share/desktop-directories /usr/share/applications
           sudo dpkg -i /tmp/audiveris_deb/audiveris.deb || sudo apt-get install -f -y -qq
           which audiveris || sudo ln -sf /opt/audiveris/bin/Audiveris /usr/local/bin/audiveris
 
