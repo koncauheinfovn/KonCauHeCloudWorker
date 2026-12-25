@@ -831,6 +831,17 @@ def main():
         base_name = f"{target_ky:02d}_KONCAUHE_{book['book_id']}_Ky{target_ky:02d}"
     mp4_16x9 = os.path.join(work, f"{base_name}_16x9.mp4")
     mp4_9x16 = os.path.join(work, f"{base_name}_9x16.mp4")
+    # KCH_YOUTUBE_ONLY_GUARD: enforce 16:9-only when package sets youtube_only or disables Facebook
+    _dd_chk = locals().get("_draft_data") if isinstance(locals().get("_draft_data"), dict) else {}
+    _vc_chk = _dd_chk.get("video_config") if isinstance(_dd_chk.get("video_config"), dict) else {}
+    if (
+        _dd_chk.get("youtube_only") is True
+        or _dd_chk.get("allow_facebook_publish") is False
+        or _vc_chk.get("formats") == ["16:9"]
+    ):
+        args.aspect = "16:9"
+        print("[YOUTUBE-ONLY LOCK] Package locked to 16:9 YouTube only — skipping 9:16 & Facebook.", flush=True)
+
     bgm = assets.get("KONCAUHE_BGM_BINHCA_TAYNGUYEN_48k.m4a", "")
     logo = assets.get("koncauhe_logo.png", "")
     gong = assets.get("KONCAUHE_GONG_3S_48k.m4a", "")
