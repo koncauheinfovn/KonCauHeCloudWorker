@@ -44,7 +44,7 @@ jobs:
       - name: Auto-detect Gemini Prebuilt Queue on Google Drive
         id: queue
         env:
-          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON || secrets.GDRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           INPUT_KY: ${{ github.event.inputs.ky || '0' }}
@@ -215,7 +215,7 @@ jobs:
         if: steps.queue.outputs.has_job == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON || secrets.GDRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
           YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
@@ -254,7 +254,7 @@ jobs:
       - name: Mark Queue Done & Sync Live 4-Stage Progress (100%)
         if: success() && steps.queue.outputs.has_job == 'true'
         env:
-          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON || secrets.GDRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           QUEUE_FILE_ID: ${{ steps.queue.outputs.queue_file_id }}
