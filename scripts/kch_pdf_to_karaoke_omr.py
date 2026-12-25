@@ -283,7 +283,7 @@ def synthesize_bronze_gong_stem(gong_hits, total_sec: float, wav_out: Path, sr: 
     wavfile.write(str(wav_out), sr, (stereo * 32767.0).astype(np.int16))
 
 
-def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0):
+def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0, force_passes: int = 0, arrangement: str = "TAY_NGUYEN_PRIMARY"):
     rng = random.Random(20261225)
     tpq = 480
     bpm = score_data["bpm"]
@@ -296,27 +296,35 @@ def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0):
     interlude_bars = 8
     outro_bars = 6
 
-    passes = 1
-    while True:
-        total_b = (intro_bars + passes * pass_bars + max(0, passes - 1) * interlude_bars + outro_bars) * bpb
-        if min_seconds <= 0 or (total_b * sec_per_beat) >= min_seconds or passes >= 4:
-            break
-        passes += 1
+    if force_passes and force_passes > 0:
+        passes = int(force_passes)
+    else:
+        passes = 1
+        while True:
+            total_b = (intro_bars + passes * pass_bars + max(0, passes - 1) * interlude_bars + outro_bars) * bpb
+            if min_seconds <= 0 or (total_b * sec_per_beat) >= min_seconds or passes >= 4:
+                break
+            passes += 1
 
+    # Central Highlands Primary V3 (MuseScore_General.sf3)
     # Channels: (ch, gm_program, pan, reverb, chorus, volume, name)
     rhythm_specs = [
-        (2, 33, 64, 18, 10, 108, "Electric Finger Bass"),
-        (9, 0,  64, 32,  0, 100, "Live Acoustic Drums"),
+        (2, 32,  64, 18,  8,  96, "Acoustic Upright Bass"),
+        (4, 116, 54, 40,  0, 112, "Trong Hogor Taiko"),
+        (7, 117, 74, 36,  0,  94, "Trong Tay Nguyen Tom"),
+        (10, 115, 86, 28, 0,  76, "Go Tre Woodblock"),
+        (9, 0,   64, 24,  0,  58, "Soft Shaker Only"),
     ]
     harmony_specs = [
-        (0, 0,  48, 55, 12,  96, "Concert Grand Piano"),
-        (1, 24, 86, 48, 18,  86, "Nylon Acoustic Guitar"),
-        (3, 49, 40, 82, 36,  72, "Slow Warm Strings"),
-        (5, 12, 30, 50, 15,  76, "Tay Nguyen Trung"),
+        (5, 12,  34, 54, 16, 112, "Dan T'rung Chinh Marimba"),
+        (0, 13,  90, 48, 12,  82, "Dan T'rung Cao Xylophone"),
+        (11, 108, 48, 58, 18, 96, "Dan Da Krong Put Kalimba"),
+        (1, 24,  76, 46, 16,  78, "Nylon Acoustic Guitar"),
+        (3, 49,  42, 76, 30,  54, "Soft Ambient Pad"),
     ]
     lead_specs = [
-        (6, 73, 76, 75, 22,  92, "Bamboo Flute Solo"),
-        (8, 79, 64, 65, 18,  56, "Soft Guide Melody"),
+        (6, 75,  68, 72, 20, 104, "Sao Dinh Nam Pan Flute"),
+        (8, 73,  56, 68, 18,  86, "Sao Truc Bamboo Flute"),
     ]
 
     all_specs = rhythm_specs + harmony_specs + lead_specs
@@ -341,79 +349,77 @@ def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0):
         root = ci["root"]
         c_notes = ci["notes"]
         is_chorus = section in ("chorus", "interlude")
-        energy = {"intro": 0.72, "verse": 0.80, "chorus": 1.0, "interlude": 0.90, "outro": 0.62}.get(section, 0.85)
-
-        # 1. Concert Grand Piano with real sustain pedal (CC64)
-        push_cc(0, 64, 0, max(0.0, b0 - 0.03))
-        push_cc(0, 64, 127, b0 + 0.02)
-        push_note(0, root - 12, int(62 * energy), b0, bpb * 0.92, 0.010)
+        energy = {"intro": 0.78, "verse": 0.84, "chorus": 1.0, "interlude": 0.94, "outro": 0.66}.get(section, 0.86)
         arp = c_notes + [c_notes[0] + 12]
-        steps = int(bpb * 2)
+        steps = max(2, int(bpb * 2))
+
+        # 1. Dan T'rung Chinh (Marimba ch 5) - choi lien tuc suot bai mang am sac tre nua Tay Nguyen
         for s in range(steps):
-            accent = 1.08 if s == 0 else (0.94 if s % 2 == 0 else 0.84)
-            push_note(0, arp[s % len(arp)], int(60 * energy * accent), b0 + s * 0.5, 0.46, 0.012)
+            accent = 1.08 if s == 0 else (0.94 if s % 2 == 0 else 0.82)
+            push_note(5, arp[s % len(arp)] + 12, int(76 * energy * accent), b0 + s * 0.5, 0.36, 0.011)
 
-        # 2. Nylon Acoustic Guitar (fingerpick on verse, warm strum on chorus)
-        if is_chorus:
-            for bi in range(int(bpb)):
-                for idx_n, np_note in enumerate(c_notes):
-                    push_note(1, np_note + 12, int(56 * energy), b0 + bi + idx_n * 0.028, 0.55, 0.008)
-        else:
-            for s in range(steps):
-                if s in (0, 2, 3, 5, 6):
-                    push_note(1, c_notes[s % len(c_notes)] + 12, int(52 * energy), b0 + s * 0.5, 0.45, 0.010)
-
-        # 3. Electric Finger Bass (deep warm root + 5th)
-        if section != "intro" or abs_bar >= 4:
-            push_note(2, root - 12, int(86 * energy), b0, bpb * 0.55, 0.006)
-            if bpb >= 2:
-                push_note(2, root - 5, int(74 * energy), b0 + bpb * 0.5, bpb * 0.42, 0.008)
-
-        # 4. Slow Warm Strings (pad only on chorus/interlude/outro for clean breathing room)
-        if section in ("chorus", "interlude", "outro"):
-            push_cc(3, 11, int(88 * energy), b0)
-            for np_note in c_notes:
-                push_note(3, np_note + 12, int(54 * energy), b0, bpb * 0.98, 0.015)
-
-        # 5. Tay Nguyen T'rung (tasteful pentatonic sparkle, never cluttered)
-        if section in ("intro", "interlude", "chorus") and abs_bar % 2 == 0:
-            for s in (1, 3):
+        # 2. Dan T'rung Cao (Xylophone ch 0) - diem sang gion o diep khuc / giang tau / phach dao
+        if is_chorus or section == "intro" or abs_bar % 2 == 0:
+            for s in (0, 2, 3):
                 if s < steps:
-                    push_note(5, c_notes[s % len(c_notes)] + 24, int(56 * energy), b0 + s * 0.5, 0.28, 0.010)
+                    push_note(0, c_notes[s % len(c_notes)] + 24, int(58 * energy), b0 + s * 0.5, 0.24, 0.010)
 
-        # 6. Live Acoustic Drums (soft shaker/rimshot on verse, full kit on chorus)
+        # 3. Dan Da / Krong Put (Kalimba ch 11) - tieng da vang trong treo, gan nhip 2/4
+        push_note(11, root + 12, int(74 * energy), b0, 0.55, 0.008)
+        if bpb >= 2:
+            push_note(11, c_notes[-1] + 12, int(64 * energy), b0 + bpb * 0.5, 0.45, 0.010)
+        if is_chorus and steps >= 4:
+            push_note(11, c_notes[1 % len(c_notes)] + 24, int(58 * energy), b0 + 1.5, 0.32, 0.010)
+
+        # 4. Nylon Acoustic Guitar (ch 1) - dem moc nhe giu hoa am chuan ban nhac goc
+        for s in range(steps):
+            if s in (0, 2) or (is_chorus and s in (1, 3)):
+                push_note(1, c_notes[s % len(c_notes)] + 12, int(48 * energy), b0 + s * 0.5, 0.44, 0.010)
+
+        # 5. Acoustic Upright Bass (ch 2) - tram moc am ap (khong dung bass dien)
+        if section != "intro" or abs_bar >= 4:
+            push_note(2, root - 12, int(80 * energy), b0, bpb * 0.58, 0.006)
+            if bpb >= 2:
+                push_note(2, root - 5, int(68 * energy), b0 + bpb * 0.5, bpb * 0.38, 0.008)
+
+        # 6. Soft Ambient Pad (ch 3) - cuc nhe o diep khuc/outro cho chieu sau Thanh Ca
+        if section in ("chorus", "outro"):
+            push_cc(3, 11, int(72 * energy), b0)
+            for np_note in c_notes:
+                push_note(3, np_note + 12, int(42 * energy), b0, bpb * 0.96, 0.015)
+
+        # 7. Trong Hogor (Taiko ch 4) + Trong vo (Tom ch 7) + Go tre (Woodblock ch 10)
         if section != "outro":
-            if is_start and section in ("chorus", "interlude"):
-                push_note(9, 49, int(84 * energy), b0, 0.5, 0.004)  # Crash
+            if is_start or (is_chorus and abs_bar % 4 == 0):
+                gong_hits.append((b0 * sec_per_beat, root, 0.62 if is_start else 0.44))
+            # Nhip trong Hogor 2/4: phach 1 tram (48), phach 2 vo (55)
+            if section != "intro" or abs_bar >= 2:
+                push_note(4, 45, int(92 * energy), b0, 0.32, 0.006)
+                if bpb >= 2:
+                    push_note(7, 57, int(72 * energy), b0 + bpb * 0.5, 0.24, 0.007)
+                    if is_chorus:
+                        push_note(4, 48, int(66 * energy), b0 + bpb * 0.75, 0.20, 0.007)
+            # Go tre (Woodblock) + Shaker rat nhe
             for s in range(steps):
                 t = b0 + s * 0.5
-                if is_chorus:
-                    push_note(9, 42 if s % 2 == 0 else 44, int(56 * energy), t, 0.18, 0.006)
-                    if s == 0 or (bpb >= 4 and s == 5):
-                        push_note(9, 36, int(90 * energy), t, 0.22, 0.004)
-                    if (bpb == 2 and s == 2) or (bpb == 3 and s == 4) or (bpb >= 4 and s in (2, 6)):
-                        push_note(9, 38, int(80 * energy), t, 0.22, 0.005)
-                else:
-                    push_note(9, 70, int(44 * energy), t, 0.16, 0.008)  # Shaker
-                    if s == 0 and section != "intro":
-                        push_note(9, 36, int(74 * energy), t, 0.22, 0.005)
-                    if section != "intro" and ((bpb == 2 and s == 2) or (bpb >= 4 and s in (2, 6))):
-                        push_note(9, 37, int(62 * energy), t, 0.18, 0.006)  # Soft Rimshot
+                if s % 2 == 1:
+                    push_note(10, 74 if is_chorus else 70, int(56 * energy), t, 0.14, 0.008)
+                push_note(9, 70, int(34 * energy), t, 0.14, 0.008)
             if is_fill:
-                toms = [48, 47, 45, 43]
-                for ti in range(4):
-                    push_note(9, toms[ti], int(78 * energy), b0 + max(0.0, bpb - 1.0) + ti * 0.25, 0.2, 0.006)
+                for ti, tn in enumerate((55, 53, 50, 45)):
+                    push_note(4, tn, int(86 * energy), b0 + max(0.0, bpb - 1.0) + ti * 0.25, 0.22, 0.006)
 
     bar_chords = score_data["bar_chords"]
 
-    # 1. INTRO (True Bronze Gong + Bamboo Flute melody)
-    gong_hits.append((0.15, bar_chords[0]["root"], 0.82))
+    # 1. INTRO (Cong chieng dong Tay Nguyen + Sao Dinh Nam / Sao Truc)
+    gong_hits.append((0.15, bar_chords[0]["root"], 0.85))
     for b in range(intro_bars):
         ci = bar_chords[b % len(bar_chords)]
         fill_bar(b, ci, "intro", is_fill=(b == intro_bars - 1), is_start=(b == 0))
     for n in score_data["notes"]:
         if n["start_beat"] < intro_bars * bpb:
-            push_note(6, n["midi"] + 12, 80, n["start_beat"], n["dur_beat"] * 0.94, 0.012)
+            push_note(6, n["midi"] + 12, 86, n["start_beat"], n["dur_beat"] * 0.94, 0.012)
+            push_note(8, n["midi"], 52, n["start_beat"], n["dur_beat"] * 0.92, 0.014)
 
     cursor_bar = intro_bars
     vocal_passes_timeline = []
@@ -517,17 +523,18 @@ def fmt_ass_time(sec: float) -> str:
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, ass_out: Path, total_duration_sec: float = 0.0):
+def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, ass_out: Path, total_duration_sec: float = 0.0, stanzas=None):
     beat_sec = 60.0 / bpm
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
         "PlayResX: 1920\n"
         "PlayResY: 1080\n"
+        "WrapStyle: 2\n"
         "ScaledBorderAndShadow: yes\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: Karaoke,Noto Sans,54,&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.2,2.2,2,140,140,72,1\n"
+        "Style: Karaoke,Noto Sans,52,&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.0,2.0,2,120,120,76,1\n"
         "Style: TopCTA,Noto Sans,34,&H00E8F6FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.5,1.2,8,100,100,34,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -537,7 +544,7 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
 
     dialogues.append(
         f"Dialogue: 0,{fmt_ass_time(1.5)},{fmt_ass_time(7.5)},Karaoke,,0,0,0,,"
-        f"{{\\fad(400,400)\\c&H004FD5FF&\\fs60}}{title}"
+        f"{{\\fad(400,400)\\c&H004FD5FF&\\fs58}}{title}"
     )
 
     cta_messages = [
@@ -556,23 +563,29 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
         t_cta += 60.0
         cta_idx += 1
 
-    for p in vocal_passes:
+    for p_idx, p in enumerate(vocal_passes):
         notes = p["notes"]
         if not notes:
             continue
+        # 1-to-1 per-stanza OCR mapping: Pass i -> Stanza i
+        if stanzas and len(stanzas) > 0:
+            pass_lines = [ln for ln in stanzas[p_idx % len(stanzas)] if str(ln).strip()]
+        else:
+            pass_lines = lyrics_lines
+
         first_t = notes[0]["start_sec"]
-        preview_line = lyrics_lines[0] if lyrics_lines else " ".join(n["lyric"] for n in notes[:8] if n["lyric"])
+        preview_line = pass_lines[0] if pass_lines else " ".join(n["lyric"] for n in notes[:8] if n["lyric"])
         for dots, mult in (("● ● ●", 3), ("● ●", 2), ("●", 1)):
             ds = max(0.0, first_t - mult * beat_sec)
             de = max(ds + 0.1, first_t - (mult - 1) * beat_sec)
-            txt = f"{{\\c&H004FD5FF&\\fs44}}{dots}\\N{{\\r\\fs46\\c&H00FFFFFF&\\bord3.5\\shad2}}{preview_line}"
+            txt = f"{{\\c&H004FD5FF&\\fs44}}{dots}\\N{{\\r\\fs44\\c&H00FFFFFF&\\bord3.5\\shad2}}{preview_line}"
             dialogues.append(f"Dialogue: 0,{fmt_ass_time(ds)},{fmt_ass_time(de)},Karaoke,,0,0,0,,{txt}")
-            timed_json.append({"start": round(ds, 3), "end": round(de, 3), "text": txt})
+            timed_json.append({"type": "countdown", "pass_idx": p_idx, "dots": dots, "preview": preview_line, "start": round(ds, 3), "end": round(de, 3), "text": txt})
 
-        if lyrics_lines:
+        if pass_lines:
             all_words, line_word_counts = [], []
-            for ln in lyrics_lines:
-                ws = [w for w in ln.strip().split() if w]
+            for ln in pass_lines:
+                ws = [w for w in str(ln).strip().split() if w]
                 if ws:
                     all_words.extend(ws)
                     line_word_counts.append(len(ws))
@@ -601,11 +614,20 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
             top_line = " ".join(f"{{\\kf{max(10, int(round((we - ws) * 100)))}}}{w}" for w, ws, we in seg)
             next_plain = " ".join(x[0] for x in line_objs[li + 1]) if li + 1 < len(line_objs) else ""
             if next_plain:
-                full_txt = f"{{\\fad(120,120)}}{top_line}\\N{{\\r\\fs40\\c&H00E6E6E6&\\3c&H00000000&\\bord2.8\\shad1.5\\alpha&H20&}}{next_plain}"
+                full_txt = f"{{\\fad(120,120)}}{top_line}\\N{{\\r\\fs38\\c&H00E6E6E6&\\3c&H00000000&\\bord2.8\\shad1.5\\alpha&H20&}}{next_plain}"
             else:
                 full_txt = f"{{\\fad(120,120)}}{top_line}"
             dialogues.append(f"Dialogue: 0,{fmt_ass_time(line_start)},{fmt_ass_time(line_end)},Karaoke,,0,0,0,,{full_txt}")
-            timed_json.append({"start": round(line_start, 3), "end": round(line_end, 3), "text": full_txt})
+            timed_json.append({
+                "type": "line",
+                "pass_idx": p_idx,
+                "line_idx": li,
+                "plain": " ".join(x[0] for x in seg),
+                "start": round(line_start, 3),
+                "end": round(line_end, 3),
+                "words": [{"w": w, "s": round(ws, 3), "e": round(we, 3)} for w, ws, we in seg],
+                "text": full_txt,
+            })
 
     ass_out.write_text(header + "\n".join(dialogues) + "\n", encoding="utf-8")
     return timed_json
@@ -621,6 +643,9 @@ def main():
     ap.add_argument("--min-sec", type=float, default=0.0)
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
+    stanzas = []
+    if getattr(args, "stanzas_json", "") and Path(args.stanzas_json).exists():
+        stanzas = json.loads(Path(args.stanzas_json).read_text(encoding="utf-8"))
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)

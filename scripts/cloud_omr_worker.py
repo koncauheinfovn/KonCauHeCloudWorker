@@ -111,7 +111,14 @@ def main():
             "python3", "-u", "scripts/kch_pdf_to_karaoke_omr.py",
             "--pdf", str(pdf_local),
             "--pages", str(job.get("pages", "all")),
-            "--title", str(job["title"]),
+            "--title", str(job["title"]
+    if job.get("stanzas"):
+        st_path = work_dir / "stanzas.json"
+        st_path.write_text(json.dumps(job["stanzas"], ensure_ascii=False), encoding="utf-8")
+        cmd.extend(["--stanzas-json", str(st_path)])
+    if job.get("arrangement"):
+        cmd.extend(["--arrangement", str(job["arrangement"])])
+),
             "--lyrics-file", str(lyrics_local),
             "--min-sec", str(job.get("min_sec", 240)),
             "--out-dir", str(out_dir),
