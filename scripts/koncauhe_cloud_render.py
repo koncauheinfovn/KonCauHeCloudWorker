@@ -1041,14 +1041,13 @@ def main():
             if logo and os.path.exists(logo):
                 _fc = (
                     f"[0:v]drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}'[vsub];"
-                    f"[2:v]scale={_lg_s}:{_lg_s},format=rgba,fps=30,"
-                    f"geq=r='min(255,r(X,Y)*(0.72+0.38*abs(sin(PI*T/1.4))))':"
-                    f"g='min(255,g(X,Y)*(0.72+0.38*abs(sin(PI*T/1.4))))':"
-                    f"b='min(255,b(X,Y)*(0.72+0.38*abs(sin(PI*T/1.4))))':"
-                    f"a='alpha(X,Y)'[lg];"
+                    f"[2:v]scale={_lg_s}:{_lg_s},format=rgba,split[lg_rgb][lg_a];"
+                    f"[lg_rgb]eq=brightness='0.18*sin(2*PI*t/1.4)':saturation='1.0+0.25*sin(2*PI*t/1.4)':eval=frame,format=rgba[lg_p];"
+                    f"[lg_a]alphaextract[lg_mask];"
+                    f"[lg_p][lg_mask]alphamerge[lg];"
                     f"[vsub][lg]overlay=W-w-{_lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
                 )
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             else:
                 subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             print(f"[KARAOKE OK] Built {out_path} ({w}x{h}) — Modern 2-Line A/B + Pulsing Logo", flush=True)
