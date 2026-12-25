@@ -160,7 +160,7 @@ jobs:
                   display_title = ep_title if ep_title.upper().startswith(("BÀI ", f"{ky_int:02d}.")) else f"{unit_label}: {ep_title}"
                   next_code = ep.get("next_episode_code") or chosen_data.get("next_karaoke_code") or f"Bài {ky_int+1:02d}"
                   next_title = ep.get("next_episode_title") or chosen_data.get("next_karaoke_title") or "Tiếp theo"
-                  book_title = chosen_data.get("collection_title") or "Karaoke Thánh Ca K'Ho — KONCAUHE"
+                  book_title = "Karaoke Thánh Ca K'Ho — KONCAUHE"
                   cat_label = "KARAOKE"
               elif is_rn:
                   ep_title = chosen_data.get("title") or ep.get("full_title") or ep.get("chapter_title") or chosen["name"]
