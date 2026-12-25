@@ -51,7 +51,7 @@ jobs:
           DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
         run: |
           python3 - << 'PY'
-          import base64, io, json, os, re
+          import base64, gzip, io, json, os, re
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
           from googleapiclient.http import MediaIoBaseDownload
@@ -64,7 +64,7 @@ jobs:
                       return Credentials.from_authorized_user_info(json.loads(v))
               b64 = (os.getenv("KCH_TOKEN_DRIVE_B64") or "").strip()
               if b64:
-                  return Credentials.from_authorized_user_info(json.loads(base64.b64decode(b64).decode("utf-8")))
+                  return Credentials.from_authorized_user_info(json.loads((lambda b: gzip.decompress(b) if b[:2]==b"\x1f\x8b" else b)(base64.b64decode(b64)).decode("utf-8")))
               return None
 
           kch_id = os.getenv("KCH_VIDEO_ID", "").strip()
@@ -144,7 +144,7 @@ jobs:
           DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
         run: |
           python3 - << 'PY'
-          import base64, json, os
+          import base64, gzip, json, os
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
           from scripts.koncauhe_video_ledger import (
@@ -161,7 +161,7 @@ jobs:
                   break
           if not creds and (os.getenv("KCH_TOKEN_DRIVE_B64") or "").strip():
               creds = Credentials.from_authorized_user_info(
-                  json.loads(base64.b64decode(os.getenv("KCH_TOKEN_DRIVE_B64").strip()).decode("utf-8"))
+                  json.loads((lambda b: gzip.decompress(b) if b[:2]==b"\x1f\x8b" else b)(base64.b64decode(os.getenv("KCH_TOKEN_DRIVE_B64").strip())).decode("utf-8"))
               )
           if not creds:
               raise RuntimeError("Missing Drive token secret")

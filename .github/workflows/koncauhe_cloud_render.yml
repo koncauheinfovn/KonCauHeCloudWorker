@@ -130,7 +130,7 @@ jobs:
               sv = str(data.get("schema_version", ""))
               st = str(data.get("status", ""))
               ep_num = str(data.get("episode", {}).get("number") or data.get("episode_number") or data.get("ky") or "0")
-              sv_ok = ("3.0" in sv) or ("3.1" in sv)
+              sv_ok = ("3." in sv) or ("GEMINI" in sv.upper())
               if input_ky and input_ky != "0":
                   if ep_num == input_ky and sv_ok:
                       chosen, chosen_data = f, data
