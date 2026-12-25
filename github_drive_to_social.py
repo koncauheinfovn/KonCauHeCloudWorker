@@ -849,40 +849,202 @@ def log_queue_shorts(sheets, file_id: str, stem: str, url: str):
 
 
 # >>> KONCAUHE_BOOK_PLAYLIST_AND_SHORTS_V3_START >>>
+_KCH_CLOSING_BLESSING = (
+    "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm "
+    "— Xin Đấng Emmanuel luôn ở cùng quý khán thính giả."
+)
+
+_KCH_BOOK_CATALOG = {
+    "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3)": {
+        "aliases": [
+            "jongro yang ca tung chua tap 3",
+            "jong ro yang ca tung chua tap 3",
+            "jongro yang tap 3",
+            "jong ro yang 3",
+            "karaoke thanh ca",
+            "karaoke thanh ca k ho",
+        ],
+        "desc": (
+            "Tuyển tập Karaoke Thánh Ca K'Ho – Việt: JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3) "
+            "do hệ thống KONCAUHE.INFO.VN biên tập và sản xuất trọn bộ.\n\n"
+            "• Hòa âm mộc mạc, lời ca đối chiếu song ngữ K'Ho – Việt chuẩn chính tả và ngữ điệu phụng vụ.\n"
+            "• Phục vụ ca đoàn, cộng đoàn giáo xứ và quý khán thính giả tập hát, cầu nguyện mỗi ngày.\n"
+            "• Toàn bộ các bài hát thuộc Tập 3 được sắp xếp liên tục tại danh sách phát này.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và theo dõi kho tư liệu tại https://koncauhe.info.vn\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#KonCauHe #KonCauHeInfoVn #JongRoYang #CaTungChua #KaraokeThanhCa #ThanhCaKHo #TayNguyen"
+        ),
+    },
+    "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 4)": {
+        "aliases": [
+            "jongro yang ca tung chua tap 4",
+            "jong ro yang ca tung chua tap 4",
+            "jongro yang tap 4",
+            "jong ro yang 4",
+        ],
+        "desc": (
+            "Tuyển tập Karaoke Thánh Ca K'Ho – Việt: JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 4) "
+            "do hệ thống KONCAUHE.INFO.VN biên tập và sản xuất trọn bộ.\n\n"
+            "• Hòa âm trang nghiêm, lời ca song ngữ K'Ho – Việt rõ nét giúp ca đoàn và cộng đoàn dễ tập hát.\n"
+            "• Toàn bộ các bài thánh ca thuộc Tập 4 được tổng hợp đầy đủ trong danh sách phát này.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và theo dõi kho tư liệu tại https://koncauhe.info.vn\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#KonCauHe #KonCauHeInfoVn #JongRoYang #CaTungChua #KaraokeThanhCa #ThanhCaKHo #TayNguyen"
+        ),
+    },
+    "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)": {
+        "aliases": [
+            "tieu thuyet dieu cha ong khong the ngo toi",
+            "dieu cha ong khong the ngo toi",
+            "dieu cha ong khong the ngo toi phan i kien toan niem tin",
+            "kien toan niem tin",
+        ],
+        "desc": (
+            "Sách nói trọn bộ tiểu thuyết văn hóa – lịch sử: Điều Cha Ông Không Thể Ngờ Tới "
+            "(Phần I: Kiện Toàn Niềm Tin) phát hành chính thức trên KONCAUHE.INFO.VN.\n\n"
+            "• Tái hiện chân thực đời sống tinh thần, ký ức đại ngàn và hành trình gặp gỡ đức tin của người K'Ho Tây Nguyên.\n"
+            "• Giọng đọc truyền cảm kết hợp âm hưởng cồng chiêng và nhạc cụ truyền thống đặc sắc.\n"
+            "• Tất cả các kỳ của tác phẩm được sắp xếp theo đúng mạch truyện để quý khán thính giả tiện theo dõi trọn bộ.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và đọc thêm tư liệu tại https://koncauhe.info.vn\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#KonCauHe #KonCauHeInfoVn #DieuChaOngKhongTheNgoToi #KienToanNiemTin #SachNoi #VanHoaKHo #TayNguyen"
+        ),
+    },
+    "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)": {
+        "aliases": [
+            "truyen co huyen thoai",
+            "truyen co va huyen thoai",
+            "truyen co k ho ma sre",
+            "truyen co k ho ma sre jonau yau k ho",
+            "jonau yau k ho",
+        ],
+        "desc": (
+            "Kho tàng Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho) được sưu tầm, biên khảo từ di sản tư liệu "
+            "của Jacques Dournes và Cha Cố Đa Minh Nguyễn Huy Trọng, chuyển thể sách nói tại KONCAUHE.INFO.VN.\n\n"
+            "• Gìn giữ trọn vẹn huyền thoại lập địa, phong tục tập quán và trí tuệ dân gian đại ngàn.\n"
+            "• Chuyển thể tôn trọng nguyên tác, gìn giữ chuẩn chính tả và ngữ âm K'Ho.\n"
+            "• Tổng hợp đầy đủ các kỳ truyện cổ để quý khán thính giả thưởng thức liền mạch.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và khám phá thêm tại https://koncauhe.info.vn\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#KonCauHe #KonCauHeInfoVn #TruyenCoKHo #JonauYauKHo #VanHoaTayNguyen #SachNoi"
+        ),
+    },
+    "Chuyên Đề Văn Hóa & Thần Học Kòn Cau": {
+        "aliases": [
+            "van hoa nghien cuu",
+            "van hoa va nghien cuu",
+            "chuyen de van hoa than hoc kon cau",
+            "chuyen de van hoa va than hoc kon cau",
+        ],
+        "desc": (
+            "Loạt chuyên đề nghiên cứu chuyên sâu về Văn Hóa, Ngôn Ngữ, Dân Tộc Học và Thần Học hội nhập "
+            "của cộng đồng K'Ho – Mạ – Srê tại KONCAUHE.INFO.VN.\n\n"
+            "• Phân tích các biểu tượng văn hóa, luật tục, nghi lễ và đối thoại đức tin trên nền tảng học thuật vững chắc.\n"
+            "• Tổng hợp đầy đủ các kỳ chuyên đề và tài liệu nghiên cứu phục vụ quý khán thính giả tìm hiểu chuyên sâu.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và tra cứu học liệu tại https://koncauhe.info.vn\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#KonCauHe #KonCauHeInfoVn #VanHoaKHo #ThanHocHoiNhap #NghienCuuTayNguyen"
+        ),
+    },
+    "Podcast & Bình Luận Văn Hóa Tây Nguyên": {
+        "aliases": [
+            "podcast binh luan",
+            "podcast va binh luan",
+            "podcast binh luan van hoa tay nguyen",
+            "podcast va binh luan van hoa tay nguyen",
+        ],
+        "desc": (
+            "Chuỗi Podcast & Bình Luận chuyên sâu về văn hóa, lịch sử, xã hội và đời sống tinh thần Tây Nguyên "
+            "do KONCAUHE.INFO.VN thực hiện.\n\n"
+            "• Những góc nhìn điềm đạm, sâu sắc và giàu tính đối thoại trước các vấn đề văn hóa – đức tin đương đại.\n"
+            "• Toàn bộ các tập phát sóng được lưu trữ có hệ thống tại danh sách phát này.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và đồng hành cùng chúng tôi tại https://koncauhe.info.vn\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#KonCauHe #KonCauHeInfoVn #PodcastTayNguyen #BinhLuanVanHoa #VanHoaKHo"
+        ),
+    },
+}
+
+
 def _kch_norm_key(text: str) -> str:
-    s = unicodedata.normalize("NFKD", str(text or "").replace("đ", "d").replace("Đ", "D"))
-    s = "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
-    s = re.sub(r"\b(sach\s*noi|koncauhe(\.info\.vn)?|tuyen\s*tap)\b", " ", s)
-    s = re.sub(r"^\s*(?:\d{1,3}[\._\-\s]+|ky\s*\d+[\.:\-\s]*)+", "", s)
-    s = re.sub(r"\b(ky|tap)\s*\d+.*$", "", s)
+    s = unicodedata.normalize("NFD", str(text or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = s.replace("đ", "d").replace("Đ", "D").lower()
     s = re.sub(r"[^a-z0-9]+", " ", s).strip()
     return s
 
 
 def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
-    """Ánh xạ cứng mỗi thể loại vào ĐÚNG 01 Danh sách phát (Playlist) YouTube duy nhất."""
-    raw = f"{stem} {title} {desc}".lower()
-    norm = unicodedata.normalize("NFKD", raw.replace("đ", "d"))
-    norm = "".join(ch for ch in norm if not unicodedata.combining(ch))
+    combined = _kch_norm_key(f"{stem} {title} {desc[:400]}")
 
-    if any(k in norm for k in ("karaoke", "jongro", "thanh ca", "ca tung", "nhac thanh", "tap3_bai", "tap4_bai")):
-        return "Karaoke Thánh Ca"
-    if any(k in norm for k in ("yalyau", "truyen co", "ryong to", "mnong", "m'nong", "dan gian", "jonau yau")):
-        return "Truyện Cổ"
-    if any(k in norm for k in ("dieu cha ong", "tieu thuyet", "kien toan niem tin", "audiostory", "k kong", "dam bo")):
-        return "Tiểu Thuyết"
-    if any(k in norm for k in ("van hoa", "nghien cuu", "luan van", "thuyet minh", "vatican", "tang che", "hanh huong")):
-        return "Văn Hóa & Nghiên Cứu"
-    return "KONCAUHE Tuyển Tập"
+    # 1. Karaoke Thanh Ca -> gom theo Tung Tap (mac dinh Tap 3)
+    if any(k in combined for k in (
+        "karaoke", "jongro", "jong ro", "ca tung chua", "thanh ca", "tap3 bai", "tap4 bai"
+    )):
+        m_tap = re.search(r"\btap\s*([0-9]+)\b", combined)
+        if m_tap:
+            tap_num = m_tap.group(1)
+            return f"JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập {tap_num})"
+        if "tap4" in combined:
+            return "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 4)"
+        return "JƠNGRƠ YÀNG – CA TỤNG CHÚA (Tập 3)"
+
+    # 2. Tieu thuyet Dieu Cha Ong Khong The Ngo Toi
+    if any(k in combined for k in ("dieu cha ong", "kien toan niem tin", "tieu thuyet")):
+        return "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)"
+
+    # 3. Truyen Co K'Ho - Ma - Sre (Yalyau)
+    if any(k in combined for k in ("yalyau", "truyen co", "jonau yau", "huyen thoai", "dournes", "huy trong")):
+        return "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)"
+
+    # 4. Podcast & Binh Luan
+    if any(k in combined for k in ("podcast", "binh luan")):
+        return "Podcast & Bình Luận Văn Hóa Tây Nguyên"
+
+    # 5. Chuyen De Van Hoa & Than Hoc Kon Cau
+    if any(k in combined for k in ("van hoa", "nghien cuu", "than hoc", "chuyen de", "kiut")):
+        return "Chuyên Đề Văn Hóa & Thần Học Kòn Cau"
+
+    # 6. Dau sach moi: uu tien trich ten sach tu metadata trong mo ta (Sach / Tac pham / Tuyen tap)
+    for pat in (
+        r"(?im)^(?:Tác phẩm|Sách|Tuyển tập|Bộ sách)\s*[:\-]\s*(.+)$",
+    ):
+        m_meta = re.search(pat, str(desc or ""))
+        if m_meta:
+            cand = re.sub(r"\s+", " ", m_meta.group(1)).strip(" -–—|:.")
+            cand = re.sub(r"(?i)\s*[\(\[\-–—|]?\s*(?:Kỳ|Ky|Bài|Bai|Chương|Chuong|Phần|Phan|Tập|Tap|Ep)\s*\d+.*$", "", cand).strip(" -–—|:.")
+            if len(cand) >= 4:
+                return cand[:92]
+
+    # 7. Du phong tu stem (cat bo so ky/so bai de KHONG tao playlist theo tung bai dang le)
+    clean_stem = re.sub(r"^(?:RECALLED_|DONE_|ARCHIVE_|BLOCKED_)+", "", str(stem or ""), flags=re.I)
+    clean_stem = re.sub(r"(?i)(?:_|\s|-)+(?:ky|bai|chuong|ep|part|p|so|tap)\s*\d+.*$", "", clean_stem)
+    clean_stem = re.sub(r"(?i)(?:_|\s|-)+(?:yt|fb|shorts|16x9|9x16|hd|final|master).*$", "", clean_stem)
+    clean_stem = re.sub(r"[_]+", " ", clean_stem).strip(" -–—|.")
+    if len(clean_stem) >= 4:
+        return clean_stem[:92]
+
+    return "Chuyên Đề Văn Hóa & Thần Học Kòn Cau"
 
 
 def _kch_build_playlist_meta(book_name: str) -> tuple[str, str]:
-    clean = re.sub(r"^(?:Sách\s*Nói\s*:\s*)", "", str(book_name or "").strip(), flags=re.I)
-    clean = re.sub(r"\|\s*KONCAUHE.*$", "", clean, flags=re.I)
-    clean = re.sub(r"\bKONCAUHE(\.INFO\.VN)?\b", "", clean, flags=re.I).strip(" -–—|:")
-    clean = re.sub(r"^\s*\d{1,3}\s*[\.\-–—:\s]+", "", clean).strip()
-    pl_title = (clean or "Danh sách phát")[:140]
-    pl_desc = f"Trọn bộ các kỳ của tác phẩm {pl_title}."
+    pl_title = re.sub(r"\s+", " ", str(book_name or "").strip())[:95]
+    if pl_title in _KCH_BOOK_CATALOG:
+        return pl_title, _KCH_BOOK_CATALOG[pl_title]["desc"]
+
+    norm_req = _kch_norm_key(pl_title)
+    for canonical, info in _KCH_BOOK_CATALOG.items():
+        if norm_req == _kch_norm_key(canonical) or norm_req in info["aliases"]:
+            return canonical[:95], info["desc"]
+
+    pl_desc = (
+        f"Trọn bộ tác phẩm: {pl_title} do hệ thống KONCAUHE.INFO.VN biên tập và phát hành chính thức.\n\n"
+        f"• Toàn bộ các kỳ phát sóng của tác phẩm {pl_title} được tổng hợp theo đúng thứ tự tại danh sách phát này.\n"
+        "• Giữ trọn giá trị nguyên bản, kết hợp âm thanh và hình ảnh chỉn chu phục vụ quý khán thính giả.\n\n"
+        "Đăng ký kênh, bật chuông thông báo và theo dõi thêm tư liệu tại https://koncauhe.info.vn\n\n"
+        + _KCH_CLOSING_BLESSING
+        + "\n\n#KonCauHe #KonCauHeInfoVn #SachNoi #VanHoaKHo #TayNguyen"
+    )
     return pl_title, pl_desc
 
 
@@ -892,77 +1054,93 @@ def _kch_extract_yt_vid(url: str) -> str:
 
 
 def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: dict | None = None) -> tuple[str, str]:
-    """Tìm hoặc tự tạo Playlist riêng cho từng đầu sách; tự cập nhật mô tả + CTA + hashtags nếu còn thiếu."""
-    book_name = _kch_extract_book_name(stem, title, desc)
-    book_key = _kch_norm_key(book_name)
-    core_key = _kch_norm_key(re.sub(r"\([^)]*\)", "", book_name))
-    if cache is not None and book_key in cache:
-        return cache[book_key]
+    book = _kch_extract_book_name(stem, title, desc)
+    pl_title, pl_desc = _kch_build_playlist_meta(book)
+    norm_target = _kch_norm_key(pl_title)
+    alias_keys = {norm_target}
+    if pl_title in _KCH_BOOK_CATALOG:
+        alias_keys.update(_KCH_BOOK_CATALOG[pl_title]["aliases"])
 
-    pl_title, pl_desc = _kch_build_playlist_meta(book_name)
+    if cache is None:
+        cache = {}
+    if "playlists" not in cache:
+        cache["playlists"] = {}
+        try:
+            page_token = None
+            while True:
+                req = yt.playlists().list(
+                    part="snippet,status",
+                    mine=True,
+                    maxResults=50,
+                    pageToken=page_token,
+                )
+                resp = req.execute()
+                for it in resp.get("items", []):
+                    sn = it.get("snippet", {})
+                    t = sn.get("title", "")
+                    k = _kch_norm_key(t)
+                    if k and k not in cache["playlists"]:
+                        cache["playlists"][k] = {
+                            "id": it["id"],
+                            "title": t,
+                            "desc": sn.get("description", ""),
+                            "privacy": it.get("status", {}).get("privacyStatus", "public"),
+                        }
+                page_token = resp.get("nextPageToken")
+                if not page_token:
+                    break
+        except Exception as e:
+            print(f"[WARN] Could not list YouTube playlists: {e}")
 
-    token = None
-    matched_pl = None
-    while True:
-        res = yt.playlists().list(part="snippet,status", mine=True, maxResults=50, pageToken=token).execute()
-        for pl in res.get("items", []):
-            existing_title = (pl.get("snippet", {}).get("title") or "").strip()
-            ex_key = _kch_norm_key(existing_title)
-            if (
-                ex_key == _kch_norm_key(pl_title)
-                or (book_key and len(book_key) >= 8 and book_key in ex_key)
-                or (core_key and len(core_key) >= 12 and core_key in ex_key)
-            ):
-                matched_pl = pl
-                break
-        if matched_pl:
+    found_key = None
+    for k in alias_keys:
+        if k in cache["playlists"]:
+            found_key = k
             break
-        token = res.get("nextPageToken")
-        if not token:
-            break
 
-    if matched_pl:
-        pl_id = matched_pl["id"]
-        cur_desc = (matched_pl.get("snippet", {}).get("description") or "").strip()
-        cur_title = (matched_pl.get("snippet", {}).get("title") or "").strip()
-        if "#KonCauHe" not in cur_desc or "ĐĂNG KÝ" not in cur_desc:
+    if found_key:
+        info = cache["playlists"][found_key]
+        pl_id = info["id"]
+        cur_title = info.get("title", "")
+        cur_desc = info.get("desc", "")
+        if cur_title != pl_title or "Git kah tơngai" not in cur_desc or "#KonCauHe" not in cur_desc:
             try:
                 yt.playlists().update(
                     part="snippet,status",
                     body={
                         "id": pl_id,
-                        "snippet": {
-                            "title": cur_title if cur_title else pl_title,
-                            "description": pl_desc,
-                            "defaultLanguage": "vi",
-                        },
-                        "status": {"privacyStatus": "public"},
+                        "snippet": {"title": pl_title, "description": pl_desc},
+                        "status": {"privacyStatus": info.get("privacy", "public")},
                     },
                 ).execute()
-                log.info("Đã cập nhật mô tả + CTA + hashtags cho Playlist sách: %s (%s)", cur_title or pl_title, pl_id)
-            except Exception as _upe:
-                log.warning("Không cập nhật được mô tả Playlist %s: %s", pl_id, _upe)
-        result = (pl_id, cur_title or pl_title)
-    else:
-        created = yt.playlists().insert(
+                info["title"] = pl_title
+                info["desc"] = pl_desc
+                cache["playlists"][norm_target] = info
+                print(f"[PLAYLIST] Updated metadata: {pl_title} ({pl_id})")
+            except Exception as e:
+                print(f"[WARN] Could not update playlist {pl_id}: {e}")
+        return pl_id, pl_title
+
+    try:
+        res = yt.playlists().insert(
             part="snippet,status",
             body={
-                "snippet": {
-                    "title": pl_title,
-                    "description": pl_desc,
-                    "defaultLanguage": "vi",
-                },
+                "snippet": {"title": pl_title, "description": pl_desc},
                 "status": {"privacyStatus": "public"},
             },
         ).execute()
-        pl_id = created["id"]
-        import time; time.sleep(3)  # wait yt playlist index
-        log.info("Đã tự động tạo Playlist riêng cho sách: %s (%s)", pl_title, pl_id)
-        result = (pl_id, pl_title)
-
-    if cache is not None:
-        cache[book_key] = result
-    return result
+        pl_id = res["id"]
+        cache["playlists"][norm_target] = {
+            "id": pl_id,
+            "title": pl_title,
+            "desc": pl_desc,
+            "privacy": "public",
+        }
+        print(f"[PLAYLIST] Created book playlist: {pl_title} ({pl_id})")
+        return pl_id, pl_title
+    except Exception as e:
+        print(f"[WARN] Could not create playlist {pl_title}: {e}")
+        return "", pl_title
 # <<< KONCAUHE_BOOK_PLAYLIST_AND_SHORTS_V3_END <<<
 
 
