@@ -1,4 +1,5 @@
 name: KONCAUHE Exact-ID Video Recall
+
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +8,7 @@ on:
         required: false
         default: ""
       youtube_id:
-        description: Exact YouTube Video ID
+        description: Exact YouTube Video ID (comma-separated allowed)
         required: false
         default: ""
       fb_kch_id:
@@ -22,9 +23,11 @@ on:
         description: Recall reason
         required: false
         default: "EXACT_ID_RECALL"
+
 permissions:
   contents: read
   actions: write
+
 jobs:
   recall:
     runs-on: ubuntu-latest
@@ -34,50 +37,86 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install Google API dependencies (for kch_video_id ledger)
+      - name: Install Google API dependencies
         if: ${{ github.event.inputs.kch_video_id != '' }}
         run: pip install -q google-api-python-client google-auth
-      - name: Resolve IDs from VIDEO_LEDGER.json
+      - name: Resolve IDs from VIDEO_LEDGER.json & PUBLISHED_HISTORY.json
         id: resolve_ledger
         if: ${{ github.event.inputs.kch_video_id != '' }}
         env:
           KCH_VIDEO_ID: ${{ github.event.inputs.kch_video_id }}
-          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON || secrets.GDRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
-          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
-          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
         run: |
-          python3 - <<'PY'
-          import json, os
+          python3 - << 'PY'
+          import base64, io, json, os, re
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
           from scripts.koncauhe_video_ledger import DEFAULT_QUEUE_FOLDER_ID, load_video_ledger
 
-          raw = (
-              os.getenv("DRIVE_TOKEN_JSON")
-              or os.getenv("GDRIVE_TOKEN_JSON")
-              or os.getenv("GOOGLE_TOKEN_JSON")
-              or os.getenv("TOKEN_JSON")
-              or ""
-          )
-          yt_id, fb_kch_id, fb_dd_id = "", "", ""
-          if raw:
-              creds = Credentials.from_authorized_user_info(json.loads(raw))
+          def load_drive_creds():
+              for k in ("GOOGLE_DRIVE_TOKEN_JSON", "GDRIVE_TOKEN_JSON", "DRIVE_TOKEN_JSON"):
+                  v = (os.getenv(k) or "").strip()
+                  if v:
+                      return Credentials.from_authorized_user_info(json.loads(v))
+              b64 = (os.getenv("KCH_TOKEN_DRIVE_B64") or "").strip()
+              if b64:
+                  return Credentials.from_authorized_user_info(json.loads(base64.b64decode(b64).decode("utf-8")))
+              return None
+
+          kch_id = os.getenv("KCH_VIDEO_ID", "").strip()
+          yt_ids, fb_kch_ids, fb_dd_ids = [], [], []
+          creds = load_drive_creds()
+          if creds:
               drive = build("drive", "v3", credentials=creds)
               ledger = load_video_ledger(drive, DEFAULT_QUEUE_FOLDER_ID)
-              rec = (ledger.get("videos") or {}).get(os.getenv("KCH_VIDEO_ID", "").strip()) or {}
+              rec = (ledger.get("videos") or {}).get(kch_id) or {}
               soc = rec.get("social_publications") or {}
-              yt_id = str((soc.get("youtube_16x9") or {}).get("video_id") or "")
-              fb_kch_id = str((soc.get("facebook_koncauhe") or {}).get("video_id") or "")
-              fb_dd_id = str((soc.get("facebook_dadong") or {}).get("video_id") or "")
-              print(f"Resolved from VIDEO_LEDGER.json: yt={yt_id} fb_kch={fb_kch_id} fb_dd={fb_dd_id}")
+              for yk in ("youtube_16x9", "youtube_channel_2"):
+                  vid = str((soc.get(yk) or {}).get("video_id") or "").strip()
+                  if vid and vid not in yt_ids:
+                      yt_ids.append(vid)
+              fk = str((soc.get("facebook_koncauhe") or {}).get("video_id") or "").strip()
+              if fk:
+                  fb_kch_ids.append(fk)
+              fd = str((soc.get("facebook_dadong") or {}).get("video_id") or "").strip()
+              if fd:
+                  fb_dd_ids.append(fd)
+
+              # Also scan PUBLISHED_HISTORY.json for all matching kch_video_id rows (both YT channels + FB pages)
+              q = f"name='PUBLISHED_HISTORY.json' and '{DEFAULT_QUEUE_FOLDER_ID}' in parents and trashed=false"
+              files = drive.files().list(q=q, fields="files(id)").execute().get("files", [])
+              if files:
+                  buf = io.BytesIO()
+                  dl = MediaIoBaseDownload(buf, drive.files().get_media(fileId=files[0]["id"]))
+                  done = False
+                  while not done:
+                      _, done = dl.next_chunk()
+                  hist = json.loads(buf.getvalue().decode("utf-8"))
+                  for r in (hist.get("records") or []):
+                      if str(r.get("kch_video_id") or "").strip() != kch_id:
+                          continue
+                      u = str(r.get("url") or "")
+                      for m in re.findall(r"youtu\.be/([A-Za-z0-9_-]{8,15})", u):
+                          if m not in yt_ids:
+                              yt_ids.append(m)
+                      for m in re.findall(r"1316484128206807/videos/(\d+)", u):
+                          if m not in fb_kch_ids:
+                              fb_kch_ids.append(m)
+                      for m in re.findall(r"1206117449254754/videos/(\d+)", u):
+                          if m not in fb_dd_ids:
+                              fb_dd_ids.append(m)
+              print(f"Resolved {kch_id}: yt={yt_ids} fb_kch={fb_kch_ids} fb_dd={fb_dd_ids}")
           else:
-              print("WARN: No Drive token secret found to resolve VIDEO_LEDGER.json")
+              print("WARN: No Drive token secret found")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"youtube_id={yt_id}\n")
-              fh.write(f"fb_kch_id={fb_kch_id}\n")
-              fh.write(f"fb_dd_id={fb_dd_id}\n")
+              fh.write(f"youtube_id={','.join(yt_ids)}\n")
+              fh.write(f"fb_kch_id={','.join(fb_kch_ids)}\n")
+              fh.write(f"fb_dd_id={','.join(fb_dd_ids)}\n")
           PY
       - name: Run Exact-ID Social Recall
         env:
@@ -99,38 +138,45 @@ jobs:
           RECALL_REASON: ${{ github.event.inputs.reason }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON || secrets.GDRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
-          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
-          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
         run: |
-          python3 - <<'PY'
-          import json, os
+          python3 - << 'PY'
+          import base64, json, os
           from google.oauth2.credentials import Credentials
           from googleapiclient.discovery import build
           from scripts.koncauhe_video_ledger import (
               DEFAULT_QUEUE_FOLDER_ID,
               purge_drive_and_github_for_video_id,
+              unlock_published_history_for_video_id,
           )
 
-          raw = (
-              os.getenv("DRIVE_TOKEN_JSON")
-              or os.getenv("GDRIVE_TOKEN_JSON")
-              or os.getenv("GOOGLE_TOKEN_JSON")
-              or os.getenv("TOKEN_JSON")
-              or ""
-          )
-          if not raw:
-              raise RuntimeError("Missing Drive token secret for purge_drive_and_github_for_video_id")
-          creds = Credentials.from_authorized_user_info(json.loads(raw))
+          creds = None
+          for k in ("GOOGLE_DRIVE_TOKEN_JSON", "GDRIVE_TOKEN_JSON", "DRIVE_TOKEN_JSON"):
+              v = (os.getenv(k) or "").strip()
+              if v:
+                  creds = Credentials.from_authorized_user_info(json.loads(v))
+                  break
+          if not creds and (os.getenv("KCH_TOKEN_DRIVE_B64") or "").strip():
+              creds = Credentials.from_authorized_user_info(
+                  json.loads(base64.b64decode(os.getenv("KCH_TOKEN_DRIVE_B64").strip()).decode("utf-8"))
+              )
+          if not creds:
+              raise RuntimeError("Missing Drive token secret")
+
           drive = build("drive", "v3", credentials=creds)
+          kch_id = os.getenv("KCH_VIDEO_ID", "").strip()
           result = purge_drive_and_github_for_video_id(
-              drive,
-              DEFAULT_QUEUE_FOLDER_ID,
-              os.getenv("KCH_VIDEO_ID", "").strip(),
+              drive, DEFAULT_QUEUE_FOLDER_ID, kch_id,
               gh_token=os.getenv("GH_TOKEN", ""),
               gh_repo=os.getenv("GH_REPO", ""),
               reason=os.getenv("RECALL_REASON", "RECALLED_BY_VIDEO_ID"),
           )
+          if not result.get("ok"):
+              result["fallback_history_unlock"] = unlock_published_history_for_video_id(
+                  drive, DEFAULT_QUEUE_FOLDER_ID, kch_id
+              )
           print(json.dumps(result, ensure_ascii=False, indent=2))
           PY
