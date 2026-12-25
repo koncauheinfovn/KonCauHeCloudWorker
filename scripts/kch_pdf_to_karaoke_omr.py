@@ -638,11 +638,16 @@ def main():
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--pages", default="all")
     ap.add_argument("--title", required=True)
+    ap.add_argument("--stanzas-json", default="", help="JSON file of stanzas")
+    ap.add_argument("--arrangement", default="TAY_NGUYEN_PRIMARY", help="Arrangement")
     ap.add_argument("--lyrics-file", default="")
     ap.add_argument("--bpm", type=float, default=None)
     ap.add_argument("--min-sec", type=float, default=0.0)
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
+    stanzas = []
+    if getattr(args, "stanzas_json", "") and Path(args.stanzas_json).exists():
+        stanzas = json.loads(Path(args.stanzas_json).read_text(encoding="utf-8"))
     stanzas = []
     if getattr(args, "stanzas_json", "") and Path(args.stanzas_json).exists():
         stanzas = json.loads(Path(args.stanzas_json).read_text(encoding="utf-8"))
