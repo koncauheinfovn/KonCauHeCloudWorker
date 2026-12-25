@@ -1,44 +1,38 @@
 #!/usr/bin/env python3
-r"""
-KONCAUHE PDF-to-Karaoke OMR Engine:
-PDF Sheet Music -> 300 DPI PNG -> Audiveris OMR (MusicXML .mxl)
--> music21 exact note & rhythm extraction
--> Live-Band MIDI (Drums + Bass + Piano + Guitar + Strings + Organ + T'rung + Bamboo Flute + Gongs)
--> FluidSynth SF2 + FFmpeg Mastering (48kHz Stereo, -14 LUFS)
--> Exact Note-Synced ASS Karaoke (\kf + beat countdown) + JSON Manifest
+"""
+KONCAUHE PDF-to-Karaoke OMR Pro Studio Engine v2.0
+PDF -> 300 DPI PNG -> Audiveris OMR (MusicXML .mxl)
+-> music21 exact melody, key, meter & voice-led harmony
+-> Multi-Stem Humanized Live Band + Central Highlands Instruments
+-> Separate Stem Rendering (MuseScore_General SF3 / SF2) + True Bronze Gong WAV
+-> FFmpeg Studio Multi-Bus EQ / Reverb / Compression / -14 LUFS Mastering
+-> Broadcast-Grade Note-Synced ASS Karaoke (\kf + beat countdown + TopCTA)
 """
 import argparse
 import glob
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import mido
+import numpy as np
 from mido import Message, MetaMessage, MidiFile, MidiTrack
 from music21 import chord as m21_chord
 from music21 import converter, key as m21_key, meter, note as m21_note, tempo as m21_tempo
-
+from scipy.io import wavfile
 
 SOUNDFONT_CANDIDATES = [
+    "/usr/share/sounds/sf3/MuseScore_General.sf3",
+    "/usr/share/sounds/sf3/MuseScore_General_Lite.sf3",
+    "/usr/share/sounds/sf2/GeneralUser_GS.sf2",
     "/usr/share/sounds/sf2/FluidR3_GM.sf2",
     "/usr/share/sounds/sf2/default-GM.sf2",
-    "/usr/share/soundfonts/FluidR3_GM.sf2",
 ]
-
-
-def find_soundfont() -> str:
-    for p in SOUNDFONT_CANDIDATES:
-        if os.path.isfile(p):
-            return p
-    hits = glob.glob("/usr/share/sounds/sf2/*.sf2") + glob.glob("/usr/share/soundfonts/*.sf2")
-    if hits:
-        return hits[0]
-    raise FileNotFoundError("Khong tim thay SoundFont (.sf2). Hay cai: sudo apt-get install fluid-soundfont-gm")
 
 
 def run_cmd(cmd, check=True):
@@ -46,9 +40,44 @@ def run_cmd(cmd, check=True):
     return subprocess.run(cmd, check=check)
 
 
+def find_soundfont(test_dir: Path) -> str:
+    tiny_mid = test_dir / "_sf_probe.mid"
+    tiny_wav = test_dir / "_sf_probe.wav"
+    m = MidiFile(ticks_per_beat=480)
+    tr = MidiTrack()
+    tr.append(Message("note_on", channel=0, note=60, velocity=64, time=0))
+    tr.append(Message("note_off", channel=0, note=60, velocity=0, time=120))
+    m.tracks.append(tr)
+    m.save(str(tiny_mid))
+
+    candidates = [p for p in SOUNDFONT_CANDIDATES if os.path.isfile(p)]
+    for extra in glob.glob("/usr/share/sounds/sf3/*.sf3") + glob.glob("/usr/share/sounds/sf2/*.sf2"):
+        if extra not in candidates:
+            candidates.append(extra)
+
+    chosen = None
+    for sf in candidates:
+        res = subprocess.run(
+            ["fluidsynth", "-ni", "-F", str(tiny_wav), "-r", "48000", sf, str(tiny_mid)],
+            capture_output=True, text=True
+        )
+        if res.returncode == 0 and tiny_wav.exists() and tiny_wav.stat().st_size > 1000:
+            chosen = sf
+            break
+    for f in (tiny_mid, tiny_wav):
+        if f.exists():
+            f.unlink()
+    if not chosen:
+        raise FileNotFoundError("Khong tim thay SoundFont (.sf3/.sf2) tuong thich FluidSynth.")
+    print("[SF_SELECTED]", chosen)
+    return chosen
+
+
 def render_pdf_pages(pdf_path: str, page_spec: str, out_dir: Path):
     img_dir = out_dir / "01_pages_300dpi"
     img_dir.mkdir(parents=True, exist_ok=True)
+    for old in img_dir.glob("page-*.png"):
+        old.unlink()
     prefix = str(img_dir / "page")
     spec = str(page_spec or "all").strip().lower()
     if spec in ("all", "*", ""):
@@ -56,7 +85,7 @@ def render_pdf_pages(pdf_path: str, page_spec: str, out_dir: Path):
     else:
         m = re.match(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*$", spec)
         if not m:
-            raise ValueError(f"Dinh dang trang khong hop le: {page_spec} (vd: all, 46 hoac 50-51)")
+            raise ValueError(f"Dinh dang trang khong hop le: {page_spec}")
         first_p = int(m.group(1))
         last_p = int(m.group(2) or first_p)
         run_cmd(["pdftoppm", "-png", "-r", "300", "-f", str(first_p), "-l", str(last_p), pdf_path, prefix])
@@ -65,18 +94,23 @@ def render_pdf_pages(pdf_path: str, page_spec: str, out_dir: Path):
         raise RuntimeError("pdftoppm khong xuat duoc anh PNG nao tu PDF.")
     return pngs
 
+
 def run_audiveris_omr(pngs, out_dir: Path):
-    audiveris_bin = shutil.which("audiveris") or shutil.which("Audiveris") or ("/opt/audiveris/bin/Audiveris" if os.path.isfile("/opt/audiveris/bin/Audiveris") else None)
-    if not audiveris_bin:
+    audiveris_bin = shutil.which("audiveris") or shutil.which("Audiveris") or "/usr/local/bin/audiveris"
+    if not os.path.isfile(audiveris_bin):
         raise FileNotFoundError("Chua tim thay lenh audiveris tren may.")
     omr_dir = out_dir / "02_omr_musicxml"
+    if omr_dir.exists():
+        shutil.rmtree(omr_dir)
     omr_dir.mkdir(parents=True, exist_ok=True)
     cmd = [audiveris_bin, "-batch", "-export", "-output", str(omr_dir)] + [str(p) for p in pngs]
     run_cmd(cmd, check=False)
-    mxl_files = sorted(list(omr_dir.rglob("*.mxl")) + list(omr_dir.rglob("*.musicxml")) + list(omr_dir.rglob("*.xml")))
+    mxl_files = sorted(
+        list(omr_dir.rglob("*.mxl")) + list(omr_dir.rglob("*.musicxml")) + list(omr_dir.rglob("*.xml"))
+    )
     mxl_files = [f for f in mxl_files if f.name.lower() != "container.xml" and not f.name.startswith(".")]
     if not mxl_files:
-        raise RuntimeError("Audiveris khong xuat duoc tep MusicXML (.mxl/.xml). Kiem tra do net trang PDF.")
+        raise RuntimeError("Audiveris khong xuat duoc tep MusicXML (.mxl/.xml).")
     return mxl_files
 
 
@@ -84,7 +118,7 @@ def extract_score_timeline(mxl_files, bpm_override=None):
     all_notes = []
     detected_key = "C Major"
     detected_ts = "2/4"
-    detected_bpm = bpm_override or 80.0
+    detected_bpm = bpm_override or 76.0
     beats_per_bar = 2.0
     running_beat_offset = 0.0
     key_obj = m21_key.Key("C")
@@ -136,29 +170,14 @@ def extract_score_timeline(mxl_files, bpm_override=None):
     total_beats = max(n["start_beat"] + n["dur_beat"] for n in all_notes)
     total_bars = max(1, int(math.ceil(total_beats / beats_per_bar)))
 
-    # Suy luan hop am theo tung o nhip tu giai dieu + giong goc
-    scale_pitches = [p.pitchClass for p in key_obj.getPitches()]
     tonic_pc = key_obj.tonic.pitchClass
     if key_obj.mode == "major":
-        triads = [
-            (0, [0, 4, 7]),    # I
-            (2, [2, 5, 9]),    # ii
-            (4, [4, 7, 11]),   # iii
-            (5, [5, 9, 0]),    # IV
-            (7, [7, 11, 2]),   # V
-            (9, [9, 0, 4]),    # vi
-        ]
+        triads = [(0, [0, 4, 7]), (2, [2, 5, 9]), (4, [4, 7, 11]), (5, [5, 9, 0]), (7, [7, 11, 2]), (9, [9, 0, 4])]
     else:
-        triads = [
-            (0, [0, 3, 7]),    # i
-            (3, [3, 7, 10]),   # III
-            (5, [5, 8, 0]),    # iv
-            (7, [7, 11, 2]),   # V
-            (8, [8, 0, 3]),    # VI
-            (10, [10, 2, 5]),  # VII
-        ]
+        triads = [(0, [0, 3, 7]), (3, [3, 7, 10]), (5, [5, 8, 0]), (7, [7, 11, 2]), (8, [8, 0, 3]), (10, [10, 2, 5])]
 
     bar_chords = []
+    prev_center = 54
     for b in range(total_bars):
         b_start = b * beats_per_bar
         b_end = (b + 1) * beats_per_bar
@@ -167,12 +186,20 @@ def extract_score_timeline(mxl_files, bpm_override=None):
         for r_off, ints in triads:
             sc = sum(2 if pc in ints else 0 for pc in pcs)
             if r_off in (0, 5, 7):
-                sc += 0.5
+                sc += 0.4
             if sc > best_score:
                 best_root, best_ints, best_score = r_off, ints, sc
         root_midi = 48 + ((tonic_pc + best_root) % 12)
-        chord_midis = [root_midi + ((iv - best_root) % 12) for iv in best_ints]
-        bar_chords.append({"bar": b, "root": root_midi, "notes": sorted(chord_midis)})
+        raw_voiced = []
+        for iv in best_ints:
+            pc = (tonic_pc + iv) % 12
+            cand = [pc + 12 * o for o in (3, 4, 5) if 48 <= pc + 12 * o <= 67]
+            best_p = min(cand, key=lambda x: abs(x - prev_center)) if cand else (52 + pc)
+            raw_voiced.append(best_p)
+        voiced = sorted(set(raw_voiced))
+        if voiced:
+            prev_center = sum(voiced) / len(voiced)
+        bar_chords.append({"bar": b, "root": root_midi, "notes": voiced})
 
     return {
         "key": detected_key,
@@ -185,19 +212,79 @@ def extract_score_timeline(mxl_files, bpm_override=None):
     }
 
 
-def add_timed_notes(track: MidiTrack, events, tpq: int):
-    # events: list of (beat, msg)
-    events.sort(key=lambda x: (x[0], 0 if x[1].type == "note_off" else 1))
+def add_timed_events(track: MidiTrack, events, tpq: int):
+    events.sort(key=lambda x: (x[0], 0 if x[1].type == "note_off" else (1 if x[1].type == "control_change" else 2)))
     last_tick = 0
     for beat, msg in events:
         tick = max(0, int(round(beat * tpq)))
-        delta = max(0, tick - last_tick)
-        msg.time = delta
+        msg.time = max(0, tick - last_tick)
         track.append(msg)
         last_tick = tick
 
 
-def build_live_band_midi(score_data, midi_out: Path, min_seconds: float = 305.0):
+def save_stem_midi(path: Path, bpm: float, ts_str: str, tpq: int, channel_specs, events_by_ch):
+    mid = MidiFile(ticks_per_beat=tpq)
+    meta_tr = MidiTrack()
+    meta_tr.append(MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+    num, den = (int(x) for x in ts_str.split("/"))
+    meta_tr.append(MetaMessage("time_signature", numerator=num, denominator=den, time=0))
+    mid.tracks.append(meta_tr)
+
+    for ch, prog, pan, rev, cho, vol, name in channel_specs:
+        tr = MidiTrack()
+        tr.append(MetaMessage("track_name", name=name, time=0))
+        if ch != 9:
+            tr.append(Message("program_change", channel=ch, program=prog, time=0))
+        tr.append(Message("control_change", channel=ch, control=7, value=vol, time=0))
+        tr.append(Message("control_change", channel=ch, control=10, value=pan, time=0))
+        tr.append(Message("control_change", channel=ch, control=91, value=rev, time=0))
+        tr.append(Message("control_change", channel=ch, control=93, value=cho, time=0))
+        add_timed_events(tr, events_by_ch[ch], tpq)
+        mid.tracks.append(tr)
+
+    mid.save(str(path))
+
+
+def synthesize_bronze_gong_stem(gong_hits, total_sec: float, wav_out: Path, sr: int = 48000):
+    n_samples = int(math.ceil((total_sec + 3.0) * sr))
+    left = np.zeros(n_samples, dtype=np.float64)
+    right = np.zeros(n_samples, dtype=np.float64)
+    for hit_sec, midi_root, amp in gong_hits:
+        freq = 440.0 * (2.0 ** ((midi_root - 12 - 69) / 12.0))
+        dur = 5.5
+        t = np.linspace(0.0, dur, int(dur * sr), endpoint=False)
+        env = (1.0 - np.exp(-t / 0.018)) * np.exp(-t / 1.85)
+        partials = [
+            (1.00, 1.00, 1.85),
+            (1.98, 0.42, 1.40),
+            (2.41, 0.24, 1.05),
+            (3.03, 0.16, 0.85),
+            (3.87, 0.10, 0.60),
+            (5.12, 0.06, 0.45),
+        ]
+        sig = np.zeros_like(t)
+        for ratio, gain, decay in partials:
+            p_env = (1.0 - np.exp(-t / 0.015)) * np.exp(-t / decay)
+            wobble = 1.0 + 0.0025 * np.sin(2.0 * math.pi * 2.2 * t)
+            sig += gain * p_env * np.sin(2.0 * math.pi * freq * ratio * wobble * t)
+        sig *= env * amp
+        idx0 = int(hit_sec * sr)
+        idx1 = min(n_samples, idx0 + len(sig))
+        if idx1 > idx0:
+            seg = sig[:idx1 - idx0]
+            left[idx0:idx1] += seg * 0.92
+            delay = min(int(0.014 * sr), len(seg))
+            right[idx0:idx1] += np.roll(seg, delay) * 0.88
+    peak = max(1e-6, float(np.max(np.abs(np.stack([left, right])))))
+    if peak > 0.9:
+        left *= 0.85 / peak
+        right *= 0.85 / peak
+    stereo = np.stack([left, right], axis=1)
+    wavfile.write(str(wav_out), sr, (stereo * 32767.0).astype(np.int16))
+
+
+def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0):
+    rng = random.Random(20261225)
     tpq = 480
     bpm = score_data["bpm"]
     bpb = score_data["beats_per_bar"]
@@ -207,119 +294,148 @@ def build_live_band_midi(score_data, midi_out: Path, min_seconds: float = 305.0)
 
     intro_bars = 8
     interlude_bars = 8
-    outro_bars = 8
+    outro_bars = 6
 
-    # Tinh so luot hat de dam bao >= min_seconds (mac dinh > 5 phut)
     passes = 1
     while True:
         total_b = (intro_bars + passes * pass_bars + max(0, passes - 1) * interlude_bars + outro_bars) * bpb
-        if min_seconds <= 0 or (total_b * sec_per_beat) >= min_seconds or passes >= 5:
+        if min_seconds <= 0 or (total_b * sec_per_beat) >= min_seconds or passes >= 4:
             break
         passes += 1
 
-    mid = MidiFile(ticks_per_beat=tpq)
-    meta_tr = MidiTrack()
-    meta_tr.append(MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
-    num, den = (int(x) for x in score_data["time_signature"].split("/"))
-    meta_tr.append(MetaMessage("time_signature", numerator=num, denominator=den, time=0))
-    mid.tracks.append(meta_tr)
-
-    # Cac kenh nhac cu nhac song + Tay Nguyen
-    ch_cfg = [
-        (0, 0, "Grand Piano"),
-        (1, 25, "Acoustic Guitar"),
-        (2, 33, "Electric Bass"),
-        (3, 48, "Warm Strings"),
-        (4, 19, "Pipe Organ"),
-        (5, 12, "Trung Marimba"),
-        (6, 75, "Bamboo Flute"),
-        (7, 14, "Bronze Gong"),
+    # Channels: (ch, gm_program, pan, reverb, chorus, volume, name)
+    rhythm_specs = [
+        (2, 33, 64, 18, 10, 108, "Electric Finger Bass"),
+        (9, 0,  64, 32,  0, 100, "Live Acoustic Drums"),
     ]
-    ev_by_ch = {ch: [] for ch, _, _ in ch_cfg}
-    drum_ev = []
+    harmony_specs = [
+        (0, 0,  48, 55, 12,  96, "Concert Grand Piano"),
+        (1, 24, 86, 48, 18,  86, "Nylon Acoustic Guitar"),
+        (3, 49, 40, 82, 36,  72, "Slow Warm Strings"),
+        (5, 12, 30, 50, 15,  76, "Tay Nguyen Trung"),
+    ]
+    lead_specs = [
+        (6, 73, 76, 75, 22,  92, "Bamboo Flute Solo"),
+        (8, 79, 64, 65, 18,  56, "Soft Guide Melody"),
+    ]
 
-    def push_note(ev_list, ch, pitch, vel, start_b, dur_b):
+    all_specs = rhythm_specs + harmony_specs + lead_specs
+    ev = {ch: [] for ch, *_ in all_specs}
+    gong_hits = []
+
+    def h_time(b, jitter=0.014):
+        return max(0.0, b + rng.uniform(-jitter, jitter))
+
+    def push_note(ch, pitch, vel, start_b, dur_b, jitter=0.012):
         p = max(24, min(108, int(pitch)))
-        v = max(1, min(127, int(vel)))
-        ev_list.append((start_b, Message("note_on", channel=ch, note=p, velocity=v, time=0)))
-        ev_list.append((start_b + max(0.08, dur_b), Message("note_off", channel=ch, note=p, velocity=0, time=0)))
+        v = max(12, min(122, int(vel + rng.randint(-4, 4))))
+        st = h_time(start_b, jitter)
+        ev[ch].append((st, Message("note_on", channel=ch, note=p, velocity=v, time=0)))
+        ev[ch].append((st + max(0.08, dur_b), Message("note_off", channel=ch, note=p, velocity=0, time=0)))
 
-    def fill_backing_bar(abs_bar: int, chord_info, energy: float = 1.0, is_fill: bool = False, is_section_start: bool = False):
+    def push_cc(ch, ctrl, val, beat):
+        ev[ch].append((max(0.0, beat), Message("control_change", channel=ch, control=ctrl, value=max(0, min(127, int(val))), time=0)))
+
+    def fill_bar(abs_bar: int, ci, section: str, is_fill: bool = False, is_start: bool = False):
         b0 = abs_bar * bpb
-        root = chord_info["root"]
-        c_notes = chord_info["notes"]
-        # Piano arpeggio & chord
-        for step in range(int(bpb * 2)):
-            n_pitch = c_notes[step % len(c_notes)] + 12
-            push_note(ev_by_ch[0], 0, n_pitch, int(68 * energy), b0 + step * 0.5, 0.45)
-        # Acoustic Guitar strumming
-        for beat_i in range(int(bpb)):
-            for idx_n, np in enumerate(c_notes):
-                push_note(ev_by_ch[1], 1, np + 12, int(58 * energy), b0 + beat_i + idx_n * 0.02, 0.45)
-        # Electric Bass (root + fifth)
-        push_note(ev_by_ch[2], 2, root - 12, int(86 * energy), b0, min(1.0, bpb * 0.5))
-        if bpb >= 2:
-            push_note(ev_by_ch[2], 2, root - 5, int(76 * energy), b0 + bpb * 0.5, min(1.0, bpb * 0.48))
-        # Warm Strings & Pipe Organ pad
-        for np in c_notes:
-            push_note(ev_by_ch[3], 3, np + 12, int(52 * energy), b0, bpb * 0.96)
-            if energy >= 0.95:
-                push_note(ev_by_ch[4], 4, np + 12, 42, b0, bpb * 0.95)
-        # T'rung (Marimba) Tay Nguyen sparkle
-        for step in range(int(bpb * 2)):
-            if step % 2 == 1:
-                push_note(ev_by_ch[5], 5, c_notes[step % len(c_notes)] + 24, int(54 * energy), b0 + step * 0.5, 0.25)
+        root = ci["root"]
+        c_notes = ci["notes"]
+        is_chorus = section in ("chorus", "interlude")
+        energy = {"intro": 0.72, "verse": 0.80, "chorus": 1.0, "interlude": 0.90, "outro": 0.62}.get(section, 0.85)
 
-        # Live Drum Kit (Channel 9)
-        if is_section_start:
-            push_note(drum_ev, 9, 49, 95, b0, 0.5)  # Crash Cymbal
+        # 1. Concert Grand Piano with real sustain pedal (CC64)
+        push_cc(0, 64, 0, max(0.0, b0 - 0.03))
+        push_cc(0, 64, 127, b0 + 0.02)
+        push_note(0, root - 12, int(62 * energy), b0, bpb * 0.92, 0.010)
+        arp = c_notes + [c_notes[0] + 12]
         steps = int(bpb * 2)
         for s in range(steps):
-            t = b0 + s * 0.5
-            # Hi-hat / Shaker
-            push_note(drum_ev, 9, 42 if s % 2 == 0 else 70, int(62 * energy), t, 0.2)
-            # Kick on beat 1 (and syncopation on 4/4)
-            if s == 0 or (bpb >= 4 and s == 5):
-                push_note(drum_ev, 9, 36, int(96 * energy), t, 0.25)
-            # Snare on backbeat
-            if (bpb == 2 and s == 2) or (bpb == 3 and s == 4) or (bpb >= 4 and s in (2, 6)):
-                push_note(drum_ev, 9, 38, int(86 * energy), t, 0.25)
-        if is_fill:
-            # Tom fill cuoi o nhip truoc khi vao diep khuc/doan moi
-            toms = [48, 47, 45, 43]
-            for ti in range(4):
-                push_note(drum_ev, 9, toms[ti], 90, b0 + max(0.0, bpb - 1.0) + ti * 0.25, 0.2)
+            accent = 1.08 if s == 0 else (0.94 if s % 2 == 0 else 0.84)
+            push_note(0, arp[s % len(arp)], int(60 * energy * accent), b0 + s * 0.5, 0.46, 0.012)
+
+        # 2. Nylon Acoustic Guitar (fingerpick on verse, warm strum on chorus)
+        if is_chorus:
+            for bi in range(int(bpb)):
+                for idx_n, np_note in enumerate(c_notes):
+                    push_note(1, np_note + 12, int(56 * energy), b0 + bi + idx_n * 0.028, 0.55, 0.008)
+        else:
+            for s in range(steps):
+                if s in (0, 2, 3, 5, 6):
+                    push_note(1, c_notes[s % len(c_notes)] + 12, int(52 * energy), b0 + s * 0.5, 0.45, 0.010)
+
+        # 3. Electric Finger Bass (deep warm root + 5th)
+        if section != "intro" or abs_bar >= 4:
+            push_note(2, root - 12, int(86 * energy), b0, bpb * 0.55, 0.006)
+            if bpb >= 2:
+                push_note(2, root - 5, int(74 * energy), b0 + bpb * 0.5, bpb * 0.42, 0.008)
+
+        # 4. Slow Warm Strings (pad only on chorus/interlude/outro for clean breathing room)
+        if section in ("chorus", "interlude", "outro"):
+            push_cc(3, 11, int(88 * energy), b0)
+            for np_note in c_notes:
+                push_note(3, np_note + 12, int(54 * energy), b0, bpb * 0.98, 0.015)
+
+        # 5. Tay Nguyen T'rung (tasteful pentatonic sparkle, never cluttered)
+        if section in ("intro", "interlude", "chorus") and abs_bar % 2 == 0:
+            for s in (1, 3):
+                if s < steps:
+                    push_note(5, c_notes[s % len(c_notes)] + 24, int(56 * energy), b0 + s * 0.5, 0.28, 0.010)
+
+        # 6. Live Acoustic Drums (soft shaker/rimshot on verse, full kit on chorus)
+        if section != "outro":
+            if is_start and section in ("chorus", "interlude"):
+                push_note(9, 49, int(84 * energy), b0, 0.5, 0.004)  # Crash
+            for s in range(steps):
+                t = b0 + s * 0.5
+                if is_chorus:
+                    push_note(9, 42 if s % 2 == 0 else 44, int(56 * energy), t, 0.18, 0.006)
+                    if s == 0 or (bpb >= 4 and s == 5):
+                        push_note(9, 36, int(90 * energy), t, 0.22, 0.004)
+                    if (bpb == 2 and s == 2) or (bpb == 3 and s == 4) or (bpb >= 4 and s in (2, 6)):
+                        push_note(9, 38, int(80 * energy), t, 0.22, 0.005)
+                else:
+                    push_note(9, 70, int(44 * energy), t, 0.16, 0.008)  # Shaker
+                    if s == 0 and section != "intro":
+                        push_note(9, 36, int(74 * energy), t, 0.22, 0.005)
+                    if section != "intro" and ((bpb == 2 and s == 2) or (bpb >= 4 and s in (2, 6))):
+                        push_note(9, 37, int(62 * energy), t, 0.18, 0.006)  # Soft Rimshot
+            if is_fill:
+                toms = [48, 47, 45, 43]
+                for ti in range(4):
+                    push_note(9, toms[ti], int(78 * energy), b0 + max(0.0, bpb - 1.0) + ti * 0.25, 0.2, 0.006)
 
     bar_chords = score_data["bar_chords"]
-    # 1. INTRO (Cong chieng + Sao truc giai dieu mo dau)
-    push_note(ev_by_ch[7], 7, bar_chords[0]["root"], 105, 0.0, 4.0)
+
+    # 1. INTRO (True Bronze Gong + Bamboo Flute melody)
+    gong_hits.append((0.15, bar_chords[0]["root"], 0.82))
     for b in range(intro_bars):
         ci = bar_chords[b % len(bar_chords)]
-        fill_backing_bar(b, ci, energy=0.85, is_fill=(b == intro_bars - 1), is_section_start=(b == 0))
-    # Sao truc choi 8 o nhip dau lam nhac dao
+        fill_bar(b, ci, "intro", is_fill=(b == intro_bars - 1), is_start=(b == 0))
     for n in score_data["notes"]:
         if n["start_beat"] < intro_bars * bpb:
-            push_note(ev_by_ch[6], 6, n["midi"] + 12, 82, n["start_beat"], n["dur_beat"] * 0.95)
+            push_note(6, n["midi"] + 12, 80, n["start_beat"], n["dur_beat"] * 0.94, 0.012)
 
     cursor_bar = intro_bars
     vocal_passes_timeline = []
 
     for p_idx in range(passes):
         pass_start_beat = cursor_bar * bpb
+        half_bar = max(1, pass_bars // 2)
         for b in range(pass_bars):
             ci = bar_chords[b % len(bar_chords)]
-            fill_backing_bar(
-                cursor_bar + b,
-                ci,
-                energy=1.0 if p_idx < passes - 1 else 1.1,
-                is_fill=(b == pass_bars - 1),
-                is_section_start=(b == 0),
+            sec_mode = "verse" if b < half_bar else "chorus"
+            if b == half_bar:
+                gong_hits.append(((cursor_bar + b) * bpb * sec_per_beat, ci["root"], 0.55))
+            fill_bar(
+                cursor_bar + b, ci, sec_mode,
+                is_fill=(b in (half_bar - 1, pass_bars - 1)),
+                is_start=(b in (0, half_bar)),
             )
-        # Guide melody nhe (vel=34) de ca si khong lac tong nhung van chuan karaoke
+
         pass_notes_sec = []
         for n in score_data["notes"]:
             abs_b = pass_start_beat + n["start_beat"]
-            push_note(ev_by_ch[6], 6, n["midi"], 34, abs_b, n["dur_beat"] * 0.9)
+            push_note(8, n["midi"], 44, abs_b, n["dur_beat"] * 0.90, 0.006)
             pass_notes_sec.append({
                 "start_sec": round(abs_b * sec_per_beat, 3),
                 "dur_sec": round(n["dur_beat"] * sec_per_beat, 3),
@@ -334,45 +450,63 @@ def build_live_band_midi(score_data, midi_out: Path, min_seconds: float = 305.0)
         })
         cursor_bar += pass_bars
 
-        # Gian tau giua cac luot
         if p_idx < passes - 1:
             inter_start_beat = cursor_bar * bpb
+            gong_hits.append((inter_start_beat * sec_per_beat, bar_chords[0]["root"], 0.65))
             for b in range(interlude_bars):
                 ci = bar_chords[b % len(bar_chords)]
-                fill_backing_bar(
-                    cursor_bar + b,
-                    ci,
-                    energy=0.9,
-                    is_fill=(b == interlude_bars - 1),
-                    is_section_start=(b == 0),
-                )
+                fill_bar(cursor_bar + b, ci, "interlude", is_fill=(b == interlude_bars - 1), is_start=(b == 0))
             for n in score_data["notes"]:
                 if n["start_beat"] < interlude_bars * bpb:
-                    push_note(ev_by_ch[6], 6, n["midi"] + 12, 86, inter_start_beat + n["start_beat"], n["dur_beat"] * 0.95)
+                    push_note(6, n["midi"] + 12, 84, inter_start_beat + n["start_beat"], n["dur_beat"] * 0.94, 0.012)
             cursor_bar += interlude_bars
 
-    # OUTRO + Cong chieng ket
+    # OUTRO + Final Bronze Gong
     for b in range(outro_bars):
         ci = bar_chords[0] if b >= outro_bars - 2 else bar_chords[b % len(bar_chords)]
-        fade_e = max(0.45, 0.9 - b * 0.06)
-        fill_backing_bar(cursor_bar + b, ci, energy=fade_e, is_section_start=(b == 0))
-    push_note(ev_by_ch[7], 7, bar_chords[0]["root"], 100, (cursor_bar + outro_bars - 2) * bpb, 4.0)
+        fill_bar(cursor_bar + b, ci, "outro", is_start=(b == 0))
+    gong_hits.append(((cursor_bar + outro_bars - 2) * bpb * sec_per_beat, bar_chords[0]["root"], 0.85))
     total_duration_sec = round((cursor_bar + outro_bars) * bpb * sec_per_beat, 2)
 
-    for ch, prog, name in ch_cfg:
-        tr = MidiTrack()
-        tr.append(MetaMessage("track_name", name=name, time=0))
-        tr.append(Message("program_change", channel=ch, program=prog, time=0))
-        add_timed_notes(tr, ev_by_ch[ch], tpq)
-        mid.tracks.append(tr)
+    stems_dir = out_dir / "03_stems"
+    stems_dir.mkdir(parents=True, exist_ok=True)
+    m_rhythm = stems_dir / "stem_rhythm.mid"
+    m_harmony = stems_dir / "stem_harmony.mid"
+    m_lead = stems_dir / "stem_lead.mid"
+    w_gong = stems_dir / "stem_gong.wav"
 
-    d_tr = MidiTrack()
-    d_tr.append(MetaMessage("track_name", name="Live Drums", time=0))
-    add_timed_notes(d_tr, drum_ev, tpq)
-    mid.tracks.append(d_tr)
+    save_stem_midi(m_rhythm, bpm, score_data["time_signature"], tpq, rhythm_specs, ev)
+    save_stem_midi(m_harmony, bpm, score_data["time_signature"], tpq, harmony_specs, ev)
+    save_stem_midi(m_lead, bpm, score_data["time_signature"], tpq, lead_specs, ev)
+    synthesize_bronze_gong_stem(gong_hits, total_duration_sec, w_gong)
 
-    mid.save(str(midi_out))
-    return total_duration_sec, vocal_passes_timeline
+    return total_duration_sec, vocal_passes_timeline, (m_rhythm, m_harmony, m_lead, w_gong)
+
+
+def render_and_master_stems(sf_path: str, stem_files, out_dir: Path, master_m4a: Path):
+    m_rhythm, m_harmony, m_lead, w_gong = stem_files
+    w_rhythm = m_rhythm.with_suffix(".wav")
+    w_harmony = m_harmony.with_suffix(".wav")
+    w_lead = m_lead.with_suffix(".wav")
+
+    for mid_f, wav_f, gain in ((m_rhythm, w_rhythm, "0.75"), (m_harmony, w_harmony, "0.68"), (m_lead, w_lead, "0.65")):
+        run_cmd(["fluidsynth", "-ni", "-R", "1", "-C", "1", "-g", gain, "-F", str(wav_f), "-r", "48000", sf_path, str(mid_f)])
+
+    filter_complex = (
+        "[0:a]highpass=f=32,bass=g=2.5:f=75,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,volume=0.95[rhy];"
+        "[1:a]highpass=f=105,equalizer=f=320:t=q:w=1.2:g=-2.8,treble=g=1.8:f=7500,aecho=0.8:0.85:45|90:0.18|0.12,volume=0.88[har];"
+        "[2:a]highpass=f=220,aecho=0.8:0.88:60|120:0.25|0.16,volume=0.72[led];"
+        "[3:a]highpass=f=50,aecho=0.8:0.90:85|170:0.30|0.18,volume=0.55[gng];"
+        "[rhy][har][led][gng]amix=inputs=4:duration=longest:dropout_transition=3:normalize=0,"
+        "acompressor=threshold=-14dB:ratio=2.2:attack=18:release=200,"
+        "loudnorm=I=-14:TP=-1.0:LRA=9[out]"
+    )
+    run_cmd([
+        "ffmpeg", "-y",
+        "-i", str(w_rhythm), "-i", str(w_harmony), "-i", str(w_lead), "-i", str(w_gong),
+        "-filter_complex", filter_complex, "-map", "[out]",
+        "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "320k", str(master_m4a)
+    ])
 
 
 def fmt_ass_time(sec: float) -> str:
@@ -393,8 +527,8 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
         "ScaledBorderAndShadow: yes\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: Karaoke,Noto Sans,54,&H004FD5FF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3.5,1.5,2,140,140,72,1\n"
-        "Style: TopCTA,Noto Sans,34,&H00E8F6FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.2,1.0,8,100,100,34,1\n\n"
+        "Style: Karaoke,Noto Sans,54,&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.2,2.2,2,140,140,72,1\n"
+        "Style: TopCTA,Noto Sans,34,&H00E8F6FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.5,1.2,8,100,100,34,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -431,20 +565,18 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
         for dots, mult in (("● ● ●", 3), ("● ●", 2), ("●", 1)):
             ds = max(0.0, first_t - mult * beat_sec)
             de = max(ds + 0.1, first_t - (mult - 1) * beat_sec)
-            txt = f"{{\\c&H004FD5FF&\\fs44}}{dots}\\N{{\\r\\fs46\\c&H00FFFFFF&\\bord3\\shad1.5}}{preview_line}"
+            txt = f"{{\\c&H004FD5FF&\\fs44}}{dots}\\N{{\\r\\fs46\\c&H00FFFFFF&\\bord3.5\\shad2}}{preview_line}"
             dialogues.append(f"Dialogue: 0,{fmt_ass_time(ds)},{fmt_ass_time(de)},Karaoke,,0,0,0,,{txt}")
             timed_json.append({"start": round(ds, 3), "end": round(de, 3), "text": txt})
 
         if lyrics_lines:
-            all_words = []
-            line_word_counts = []
+            all_words, line_word_counts = [], []
             for ln in lyrics_lines:
                 ws = [w for w in ln.strip().split() if w]
                 if ws:
                     all_words.extend(ws)
                     line_word_counts.append(len(ws))
-            n_notes = len(notes)
-            n_words = max(1, len(all_words))
+            n_notes, n_words = len(notes), max(1, len(all_words))
             word_spans = []
             for wi, w in enumerate(all_words):
                 ni0 = min(n_notes - 1, int(round(wi * n_notes / n_words)))
@@ -452,35 +584,24 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
                 s_t = notes[ni0]["start_sec"]
                 e_t = notes[ni1 - 1]["start_sec"] + notes[ni1 - 1]["dur_sec"]
                 word_spans.append((w, s_t, max(s_t + 0.12, e_t)))
-
-            pos = 0
-            line_objs = []
+            pos, line_objs = 0, []
             for cnt in line_word_counts:
                 seg = word_spans[pos:pos + cnt]
                 pos += cnt
                 if seg:
                     line_objs.append(seg)
         else:
-            line_objs = []
-            chunk = 8
-            for i in range(0, len(notes), chunk):
-                seg = [
-                    (n["lyric"] or "♪", n["start_sec"], n["start_sec"] + n["dur_sec"])
-                    for n in notes[i:i + chunk]
-                ]
-                line_objs.append(seg)
+            line_objs = [
+                [(n["lyric"] or "♪", n["start_sec"], n["start_sec"] + n["dur_sec"]) for n in notes[i:i + 8]]
+                for i in range(0, len(notes), 8)
+            ]
 
         for li, seg in enumerate(line_objs):
-            line_start = seg[0][1]
-            line_end = seg[-1][2]
-            kf_parts = []
-            for w, ws, we in seg:
-                cs = max(10, int(round((we - ws) * 100)))
-                kf_parts.append(f"{{\\kf{cs}}}{w}")
-            top_line = " ".join(kf_parts)
+            line_start, line_end = seg[0][1], seg[-1][2]
+            top_line = " ".join(f"{{\\kf{max(10, int(round((we - ws) * 100)))}}}{w}" for w, ws, we in seg)
             next_plain = " ".join(x[0] for x in line_objs[li + 1]) if li + 1 < len(line_objs) else ""
             if next_plain:
-                full_txt = f"{{\\fad(120,120)}}{top_line}\\N{{\\r\\fs40\\c&H00E6E6E6&\\3c&H00000000&\\bord2.5\\shad1\\alpha&H20&}}{next_plain}"
+                full_txt = f"{{\\fad(120,120)}}{top_line}\\N{{\\r\\fs40\\c&H00E6E6E6&\\3c&H00000000&\\bord2.8\\shad1.5\\alpha&H20&}}{next_plain}"
             else:
                 full_txt = f"{{\\fad(120,120)}}{top_line}"
             dialogues.append(f"Dialogue: 0,{fmt_ass_time(line_start)},{fmt_ass_time(line_end)},Karaoke,,0,0,0,,{full_txt}")
@@ -489,36 +610,29 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
     ass_out.write_text(header + "\n".join(dialogues) + "\n", encoding="utf-8")
     return timed_json
 
+
 def main():
-    ap = argparse.ArgumentParser(description="KONCAUHE PDF-to-Karaoke OMR Pipeline")
-    ap.add_argument("--pdf", required=True, help="Duong dan tep PDF ban nhac")
-    ap.add_argument("--pages", default="all", help="Trang ban nhac (vd: all, 46 hoac 50-51)")
-    ap.add_argument("--title", required=True, help="Ten bai hat")
-    ap.add_argument("--lyrics-file", default="", help="Tep loi K'Ho chuan khomain/SIL (tuy chon)")
-    ap.add_argument("--bpm", type=float, default=None, help="Ep toc do BPM (bo trong se tu doc tu ban nhac)")
-    ap.add_argument("--min-sec", type=float, default=0.0, help="Thoi luong toi thieu (mac dinh 305s)")
-    ap.add_argument("--out-dir", required=True, help="Thu muc xuat ket qua")
+    ap = argparse.ArgumentParser(description="KONCAUHE PDF-to-Karaoke OMR Pro Studio Pipeline v2.0")
+    ap.add_argument("--pdf", required=True)
+    ap.add_argument("--pages", default="all")
+    ap.add_argument("--title", required=True)
+    ap.add_argument("--lyrics-file", default="")
+    ap.add_argument("--bpm", type=float, default=None)
+    ap.add_argument("--min-sec", type=float, default=0.0)
+    ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    sf2 = find_soundfont()
+    sf_path = find_soundfont(out_dir)
 
     pngs = render_pdf_pages(args.pdf, args.pages, out_dir)
     mxl_files = run_audiveris_omr(pngs, out_dir)
     score_data = extract_score_timeline(mxl_files, bpm_override=args.bpm)
 
-    midi_path = out_dir / "karaoke_live_band.mid"
-    total_sec, vocal_passes = build_live_band_midi(score_data, midi_path, min_seconds=args.min_sec)
-
-    raw_wav = out_dir / "karaoke_raw.wav"
+    total_sec, vocal_passes, stem_files = build_pro_stems(score_data, out_dir, min_seconds=args.min_sec)
     master_m4a = out_dir / "karaoke_master_48k.m4a"
-    run_cmd(["fluidsynth", "-ni", "-F", str(raw_wav), "-r", "48000", sf2, str(midi_path)])
-    run_cmd([
-        "ffmpeg", "-y", "-i", str(raw_wav),
-        "-af", "highpass=f=35,acompressor=threshold=-16dB:ratio=2.5:attack=15:release=180,loudnorm=I=-14:TP=-1.0:LRA=9",
-        "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "320k", str(master_m4a)
-    ])
+    render_and_master_stems(sf_path, stem_files, out_dir, master_m4a)
 
     lyrics_lines = []
     if args.lyrics_file and os.path.isfile(args.lyrics_file):
@@ -528,6 +642,8 @@ def main():
     timed_json = build_exact_karaoke_ass(args.title, score_data["bpm"], vocal_passes, lyrics_lines, ass_path, total_duration_sec=total_sec)
 
     manifest = {
+        "engine": "kch_pdf_to_karaoke_omr_pro_v2",
+        "soundfont": sf_path,
         "title": args.title,
         "source_pdf": str(Path(args.pdf).resolve()),
         "pages": args.pages,
@@ -536,14 +652,13 @@ def main():
         "bpm": score_data["bpm"],
         "duration_seconds": total_sec,
         "musicxml_files": [str(f) for f in mxl_files],
-        "midi_file": str(midi_path),
         "audio_m4a": str(master_m4a),
         "ass_file": str(ass_path),
         "karaoke_lyrics_timed": timed_json,
     }
     manifest_path = out_dir / "karaoke_omr_manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"DONE_OMR_KARAOKE: {manifest_path} | key={score_data['key']} | ts={score_data['time_signature']} | bpm={score_data['bpm']} | dur={total_sec}s")
+    print(f"DONE_OMR_PRO_V2: {manifest_path} | sf={os.path.basename(sf_path)} | key={score_data['key']} | ts={score_data['time_signature']} | bpm={score_data['bpm']} | dur={total_sec}s")
 
 
 if __name__ == "__main__":

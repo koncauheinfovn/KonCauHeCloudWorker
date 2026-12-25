@@ -1,0 +1,61 @@
+name: KONCAUHE Cloud OMR Pro v2 (24/7)
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: koncauhe-cloud-omr-pro-v2
+  cancel-in-progress: false
+
+jobs:
+  omr-pro-v2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout worker
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install system audio, Java & SoundFont packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openjdk-17-jre-headless poppler-utils fluidsynth musescore3-common fluid-soundfont-gm ffmpeg tesseract-ocr curl jq
+
+      - name: Cache Audiveris
+        uses: actions/cache@v4
+        with:
+          path: /tmp/audiveris_deb
+          key: audiveris-linux-deb-v1
+
+      - name: Install Audiveris OMR
+        run: |
+          mkdir -p /tmp/audiveris_deb
+          if [ ! -f /tmp/audiveris_deb/audiveris.deb ]; then
+            DEB_URL=$(curl -s https://api.github.com/repos/Audiveris/audiveris/releases/latest | jq -r '.assets[] | select(.name | test("ubuntu.*\\.deb$"; "i")) | .browser_download_url' | head -n 1)
+            echo "Downloading Audiveris: $DEB_URL"
+            curl -L -o /tmp/audiveris_deb/audiveris.deb "$DEB_URL"
+          fi
+          sudo dpkg -i /tmp/audiveris_deb/audiveris.deb || sudo apt-get install -f -y -qq
+          which audiveris || sudo ln -sf /opt/audiveris/bin/Audiveris /usr/local/bin/audiveris
+
+      - name: Install Python OMR & Drive dependencies
+        run: |
+          pip install -q music21 mido numpy scipy google-api-python-client google-auth google-auth-oauthlib
+
+      - name: Run Cloud OMR Pro v2 Worker
+        env:
+          DRIVE_QUEUE_FOLDER_ID: "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+        run: |
+          python3 -u scripts/cloud_omr_worker.py
