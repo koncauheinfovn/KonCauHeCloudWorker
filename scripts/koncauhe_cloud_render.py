@@ -921,15 +921,104 @@ def main():
             hh = int(sec // 3600); mm = int((sec % 3600) // 60); ss = sec % 60
             return f"{hh}:{mm:02d}:{ss:05.2f}"
         def _build_karaoke_mp4(out_path, w, h, img_key):
+            import re as _re_k
             _ass_p = os.path.join(_scene_dir, f"karaoke_{w}x{h}.ass")
-            _m_lr = int(w * 0.10); _fs = 54 if w >= h else 48; _mv = 95 if w >= h else 160
-            _hdr = f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,1,2,{_m_lr},{_m_lr},{_mv},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            _is_land = (w >= h)
+            _fs = 54 if _is_land else 44
+            _fs_dot = 42 if _is_land else 36
+            _fs_cta = 30 if _is_land else 26
+            _max_ch = 38 if _is_land else 25
+            _y_a = 790 if _is_land else 1310
+            _y_b = 880 if _is_land else 1405
+            _y_dot = _y_a - 64
+            _x_l = 130 if _is_land else 70
+            _x_r = (w - 130) if _is_land else (w - 70)
+            _box_y = 708 if _is_land else 1230
+            _box_h = 212 if _is_land else 220
+
+            _hdr = (
+                f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 2\n\n"
+                "[V4+ Styles]\n"
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                f"Style: RowA,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,1,{_x_l},80,40,1\n"
+                f"Style: RowB,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,3,80,{_x_l},40,1\n"
+                f"Style: Dots,DejaVu Sans,{_fs_dot},&H004FD5FF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,1,{_x_l},80,40,1\n"
+                f"Style: TopCTA,DejaVu Sans,{_fs_cta},&H004FD5FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,3,2,0,8,60,60,36,1\n\n"
+                "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            )
+
+            def _mk_kf(clean_txt, dur_s):
+                words = [w0 for w0 in clean_txt.split() if w0]
+                if not words:
+                    return clean_txt
+                tot_cs = max(20, int(round(dur_s * 100)))
+                tot_len = sum(max(1, len(w0)) for w0 in words)
+                parts = []
+                used = 0
+                for wi, w0 in enumerate(words):
+                    cs = max(8, int(round(tot_cs * max(1, len(w0)) / tot_len))) if wi < len(words) - 1 else max(8, tot_cs - used)
+                    used += cs
+                    parts.append(f"{{\\kf{cs}}}{w0}")
+                return " ".join(parts)
+
+            def _split_short(txt, lim):
+                txt = _re_k.sub(r"\{[^}]*\}", "", txt).replace("\\N", " ").strip()
+                txt = " ".join(txt.split())
+                if len(txt) <= lim:
+                    return [txt]
+                words = txt.split()
+                mid = len(words) // 2
+                return [" ".join(words[:mid]), " ".join(words[mid:])]
+
+            _lyric_items = []
             _ev = []
             for _ln in _k_lyrics:
-                if not isinstance(_ln, dict): continue
-                _tx = str(_ln.get("text") or "").replace("\n", "\\N").strip()
-                if not _tx: continue
-                _ev.append(f"Dialogue: 0,{_fmt_ass_t(_ln.get('start', 0))},{_fmt_ass_t(_ln.get('end', 5))},Default,,0,0,0,,{_tx}")
+                if not isinstance(_ln, dict):
+                    continue
+                _t0 = float(_ln.get("start", 0.0))
+                _t1 = max(_t0 + 0.4, float(_ln.get("end", _t0 + 3.0)))
+                if _ln.get("type") == "countdown":
+                    _dots = str(_ln.get("dots") or "● ● ●")
+                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})}}{_dots}")
+                    continue
+                _raw_tx = str(_ln.get("text") or "").strip()
+                if not _raw_tx:
+                    continue
+                if "●" in _raw_tx and "\\N" in _raw_tx:
+                    _dpart = _re_k.sub(r"\{[^}]*\}", "", _raw_tx.split("\\N")[0]).strip()
+                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})}}{_dpart}")
+                    continue
+                _first_line = _raw_tx.split("\\N")[0]
+                _chunks = _split_short(_first_line, _max_ch)
+                _span = (_t1 - _t0) / max(1, len(_chunks))
+                for _ci, _ch in enumerate(_chunks):
+                    _lyric_items.append((_t0 + _ci * _span, _t0 + (_ci + 1) * _span, _ch))
+
+            # Build strictly 2-line alternating A/B stationary karaoke (NEVER 3 rows!)
+            for _idx, (_t0, _t1, _ch) in enumerate(_lyric_items):
+                _is_a = (_idx % 2 == 0)
+                _style = "RowA" if _is_a else "RowB"
+                _pos = f"{{\\an1\\pos({_x_l},{_y_a})}}" if _is_a else f"{{\\an3\\pos({_x_r},{_y_b})}}"
+                _pre = max(0.0, _t0 - 1.1)
+                if _idx >= 2:
+                    _pre = max(_pre, _lyric_items[_idx - 2][1] + 0.08)
+                _post = _t1 + 0.35
+                if _idx + 2 < len(_lyric_items):
+                    _post = min(_post, _lyric_items[_idx + 2][0] - 0.10)
+                if _pre < _t0 - 0.05:
+                    _ev.append(f"Dialogue: 1,{_fmt_ass_t(_pre)},{_fmt_ass_t(_t0)},{_style},,0,0,0,,{_pos}{{\\fad(180,0)\\c&H00FFFFFF&}}{_ch}")
+                _kf_tx = _mk_kf(_ch, max(0.3, _t1 - _t0))
+                _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},{_style},,0,0,0,,{_pos}{_kf_tx}")
+                if _post > _t1 + 0.05:
+                    _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t1)},{_fmt_ass_t(_post)},{_style},,0,0,0,,{_pos}{{\\fad(0,180)\\c&H004FD5FF&}}{_ch}")
+
+            # Every 60s TopCTA interaction banner
+            _max_t = max((x[1] for x in _lyric_items), default=180.0)
+            _cta_t = 60.0
+            while _cta_t < _max_t - 10.0:
+                _ev.append(f"Dialogue: 3,{_fmt_ass_t(_cta_t)},{_fmt_ass_t(_cta_t + 8.0)},TopCTA,,0,0,0,,{{\\fad(400,400)}}KONCAUHE.INFO.VN  •  Nhấn Thích, Bình luận & Đăng ký kênh để đón nghe Thánh Ca K'Ho")
+                _cta_t += 60.0
+
             open(_ass_p, "w", encoding="utf-8").write(_hdr + "\n".join(_ev) + "\n")
             _segs = []
             for _ki, _ks in enumerate(_k_scenes, 1):
@@ -947,13 +1036,22 @@ def main():
             _raw_v = os.path.join(_scene_dir, f"kraw_{w}x{h}.mp4")
             subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", _cl, "-c", "copy", _raw_v], check=True, capture_output=True)
             _ass_esc = _ass_p.replace("\\", "/").replace(":", "\\:")
-            _lg_s = 124 if w >= h else 112
+            _lg_s = 156 if _is_land else 142
+            _lg_rx = 85 if _is_land else 65
             if logo and os.path.exists(logo):
-                _fc = f"[0:v]ass='{_ass_esc}'[vsub];[2:v]scale={_lg_s}:-1,format=rgba[lg];[vsub][lg]overlay=W-w-36:H-h-36:format=auto,format=yuv420p[vout]"
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                _fc = (
+                    f"[0:v]drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}'[vsub];"
+                    f"[2:v]scale={_lg_s}:{_lg_s},format=rgba,fps=30,"
+                    f"geq=r='min(255,r(X,Y)*(0.72+0.38*abs(sin(PI*T/1.4))))':"
+                    f"g='min(255,g(X,Y)*(0.72+0.38*abs(sin(PI*T/1.4))))':"
+                    f"b='min(255,b(X,Y)*(0.72+0.38*abs(sin(PI*T/1.4))))':"
+                    f"a='alpha(X,Y)'[lg];"
+                    f"[vsub][lg]overlay=W-w-{_lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
+                )
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             else:
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
-            print(f"[KARAOKE OK] Built {out_path} ({w}x{h})", flush=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+            print(f"[KARAOKE OK] Built {out_path} ({w}x{h}) — Modern 2-Line A/B + Pulsing Logo", flush=True)
         if args.aspect in ("both", "16:9"):
             _build_karaoke_mp4(mp4_16x9, 1920, 1080, "image_16x9_id")
         if args.aspect in ("both", "9:16"):
