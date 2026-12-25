@@ -1020,6 +1020,11 @@ def main():
                 _cta_t += 60.0
 
             open(_ass_p, "w", encoding="utf-8").write(_hdr + "\n".join(_ev) + "\n")
+            # [KCH-OMR-ASS-OVERRIDE]
+            _vc_ass = (_draft_data.get("video_config") or {}).get("ass_content_16x9" if _is_land else "ass_content_9x16")
+            if isinstance(_vc_ass, str) and "[Events]" in _vc_ass:
+                open(_ass_p, "w", encoding="utf-8").write(_vc_ass)
+                print(f"[KCH-OMR-ASS] Nap ASS 2 hang A/B khop tung not ({w}x{h}, {len(_vc_ass)}B)", flush=True)
             _segs = []
             for _ki, _ks in enumerate(_k_scenes, 1):
                 _fid = str(_ks.get(img_key) or _ks.get("image_drive_id") or "").strip()
