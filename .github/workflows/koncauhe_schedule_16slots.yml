@@ -110,7 +110,7 @@ jobs:
                   f = fres[0]
                   raw = drive.files().get_media(fileId=f["id"]).execute().decode("utf-8", errors="ignore")
                   data = json.loads(raw)
-                  ky_val = str(data.get("episode", {}).get("number") or in_ky or 0)
+                  ky_val = str(data.get("episode", {}).get("number") or data.get("episode_number") or data.get("ky") or in_ky or 0)
                   mode_val = "KARAOKE_THANH_CA" if is_karaoke(f["name"], data) else "AUDIOSTORY"
                   write_out({"ky": ky_val, "mode": mode_val, "queue_file_id": f["id"], "queue_file_name": f["name"]})
                   print(f"[SCHED-16] Explicit queue_file={f['name']} | mode={mode_val} | ky={ky_val}")

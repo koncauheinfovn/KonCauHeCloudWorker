@@ -725,26 +725,58 @@ def main():
         }
         print(f"Loaded dynamic active book: {book_title} (drive_id={drive_id}, entries={len(norm_toc)})")
 
-    # Uu tien ky loi trong hang doi truoc khi sang ky moi
-    if args.ky > 0:
-        target_ky = args.ky
-    elif prog.get("failed_queue"):
-        target_ky = int(prog["failed_queue"][0])
+    # Uu tien doc goi QUEUE_FILE_ID truoc (ho tro Karaoke 3.1 & Render Now doc lap)
+    _pre_ky = args.ky if args.ky > 0 else (int(prog["failed_queue"][0]) if prog.get("failed_queue") else 0)
+    work = tempfile.mkdtemp(prefix=f"kch_ky{_pre_ky}_")
+    drive = build_drive_service()
+    assets = download_brand_assets(drive, os.path.join(work, "assets"))
+    _draft_text, _draft_name, _draft_data = _load_gemini_pro_draft_from_drive(drive, _pre_ky, work)
+    _is_karaoke_pre = isinstance(_draft_data, dict) and (
+        "KARAOKE" in str(_draft_data.get("mode") or _draft_data.get("content_type") or "").upper()
+        or isinstance(_draft_data.get("karaoke_lyrics_timed"), list)
+    )
+    _json_ep = None
+    if isinstance(_draft_data, dict):
+        for _cand in (
+            (_draft_data.get("episode") or {}).get("number") if isinstance(_draft_data.get("episode"), dict) else None,
+            _draft_data.get("episode_number"),
+            _draft_data.get("ky"),
+        ):
+            if _cand not in (None, "", 0, "0") and str(_cand).strip().isdigit():
+                _json_ep = int(str(_cand).strip())
+                break
+    if _json_ep:
+        target_ky = _json_ep
+    elif _pre_ky > 0:
+        target_ky = _pre_ky
+    elif _draft_text and isinstance(_draft_data, dict):
+        target_ky = 0
     else:
-        raise RuntimeError("MISSING_PACKAGE_ID: Khong co tham so --ky va khong co failed_queue (cam tu dong roi ve mac dinh Ky01 / ky = 1).")
+        raise RuntimeError("MISSING_PACKAGE_ID: Khong co tham so --ky, khong co QUEUE_FILE_ID hop le va khong co failed_queue.")
 
     entry = next((e for e in book["toc_entries"] if not e.get("is_group") and int(e.get("ky_number", 0)) == target_ky), None)
     if not entry:
-        print(f"Khong tim thay Ky {target_ky} trong {book['book_title']}")
-        sys.exit(1)
+        if _draft_text and isinstance(_draft_data, dict):
+            _fb_title = str(
+                _draft_data.get("song_title_original")
+                or _draft_data.get("episode_title")
+                or _draft_data.get("title")
+                or (f"Bài {target_ky:02d}" if _is_karaoke_pre else f"Kỳ {target_ky}")
+            ).strip()
+            entry = {"ky_number": target_ky, "name": _fb_title, "page_start": 1, "page_end": 1}
+        else:
+            print(f"Khong tim thay Ky {target_ky} trong {book['book_title']}")
+            sys.exit(1)
 
-    work = tempfile.mkdtemp(prefix=f"kch_ky{target_ky}_")
-    drive = build_drive_service()
-    assets = download_brand_assets(drive, os.path.join(work, "assets"))
-    _draft_text, _draft_name, _draft_data = _load_gemini_pro_draft_from_drive(drive, target_ky, work)
     if _draft_text:
         print(f"[DRAFT PRIORITY] Using Gemini Pro verified draft from Drive: {_draft_name} ({len(_draft_text)} chars) — skipping PDF OCR / Tesseract.")
-        _j_ky = ((_draft_data.get("ky") if _draft_data.get("ky") not in (None, "", 0, "0") else _draft_data.get("episode_number")) if isinstance(_draft_data, dict) else None); target_ky = int(_j_ky) if str(_j_ky or "").strip().isdigit() else (_ for _ in ()).throw(RuntimeError("MISSING_PACKAGE_ID: Goi JSON thieu so ky/bai (ky / episode_number), cam roi ve mac dinh Ky01.")); _ep_ttl = str((_draft_data.get("episode_title") or _draft_data.get("title") or "") if isinstance(_draft_data, dict) else "").strip(); entry["name"] = (_ep_ttl if _ep_ttl else entry.get("name", "")); _ep_tag = f"Kỳ {target_ky}"
+        _ep_ttl = str(
+            (_draft_data.get("song_title_original") or _draft_data.get("episode_title") or _draft_data.get("title") or "")
+            if isinstance(_draft_data, dict) else ""
+        ).strip()
+        if _ep_ttl:
+            entry["name"] = _ep_ttl
+        _ep_tag = (f"Bài {target_ky:02d}" if _is_karaoke_pre else (f"Kỳ {target_ky}" if target_ky > 0 else "Render Now"))
         full_script = sanitize_text(_draft_text)
     else:
         pdf_path = os.path.join(work, "source.pdf")

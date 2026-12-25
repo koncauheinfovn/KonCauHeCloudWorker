@@ -129,23 +129,25 @@ jobs:
                   continue
               sv = str(data.get("schema_version", ""))
               st = str(data.get("status", ""))
-              ep_num = str(data.get("episode", {}).get("number", "0"))
+              ep_num = str(data.get("episode", {}).get("number") or data.get("episode_number") or data.get("ky") or "0")
+              sv_ok = ("3.0" in sv) or ("3.1" in sv)
               if input_ky and input_ky != "0":
-                  if ep_num == input_ky and "3.0" in sv:
+                  if ep_num == input_ky and sv_ok:
                       chosen, chosen_data = f, data
                       break
               else:
-                  if "3.0" in sv and st == "READY_FOR_GITHUB_RENDER_NOW":
+                  if sv_ok and st == "READY_FOR_GITHUB_RENDER_NOW":
                       chosen, chosen_data = f, data
                       break
 
           if chosen and chosen_data:
-              ep = chosen_data.get("episode", {})
-              ky_num = str(ep.get("number", input_ky or "0"))
-              ep_title = ep.get("chapter_title") or ep.get("full_title") or f"Kỳ {ky_num}"
-              next_code = ep.get("next_episode_code") or f"Kỳ {int(ky_num)+1:02d}"
-              next_title = ep.get("next_episode_title") or "Kỳ tiếp theo"
-              book_title = chosen_data.get("book", {}).get("title", "Điều Cha Ông Không Thể Ngờ Tới")
+              ep = chosen_data.get("episode", {}) if isinstance(chosen_data.get("episode"), dict) else {}
+              is_k = ("KARAOKE" in str(chosen_data.get("mode") or chosen_data.get("content_type") or chosen["name"]).upper())
+              ky_num = str(ep.get("number") or chosen_data.get("episode_number") or chosen_data.get("ky") or input_ky or "0")
+              ep_title = ep.get("chapter_title") or ep.get("full_title") or chosen_data.get("song_title_original") or chosen_data.get("title") or (f"Bài {ky_num}" if is_k else f"Kỳ {ky_num}")
+              next_code = ep.get("next_episode_code") or chosen_data.get("next_karaoke_code") or (f"Bài {int(ky_num)+1:02d}" if is_k else f"Kỳ {int(ky_num)+1:02d}")
+              next_title = ep.get("next_episode_title") or chosen_data.get("next_karaoke_title") or "Tiếp theo"
+              book_title = (chosen_data.get("collection_title") if is_k else None) or chosen_data.get("book", {}).get("title", "Điều Cha Ông Không Thể Ngờ Tới")
               print(f"[AUTO-QUEUE] Found ready job: {chosen['name']} -> Kỳ {ky_num}: {ep_title}")
               now_vn = (datetime.datetime.utcnow() + datetime.timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S +07:00")
               prog = {
@@ -156,7 +158,7 @@ jobs:
                       "book": book_title,
                       "ky": int(ky_num),
                       "title": f"Kỳ {ky_num}: {ep_title}",
-                      "category": "AUDIOSTORY",
+                      "category": ("KARAOKE" if is_k else "AUDIOSTORY"),
                       "engine_mode": "KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1"
                   },
                   "next_job": {
