@@ -1009,6 +1009,12 @@ def _kch_is_stem_locked(filename: str, locked_stems: set) -> bool:
     raw_stem = re.sub(r"\.(mp4|txt|json)$", "", str(filename).strip(), flags=re.I).lower()
     base_stem = _kch_norm_stem(filename)
     return (raw_stem in locked_stems) or (base_stem in locked_stems)
+
+def _kch_is_blocked_media(filename: str) -> bool:
+    fn = str(filename or "").strip()
+    if not fn or not fn.lower().endswith(".mp4"):
+        return True
+    return fn.upper().startswith(("RECALLED_", "DONE_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "TRASH_", "TMP_"))
 # === END KCH_STEM_DEDUPE_LOCK_V1 ===
 
 def main():
@@ -1072,6 +1078,13 @@ def main():
             log.warning("[DEDUPE-YT] Bỏ qua kiểm tra danh sách video gần nhất do lỗi API/quota: %s", _chk_err)
         # 1. YOUTUBE 16:9
         for vf in (yt_files if pub_flags["yt_long"] else []):
+            _vname = str(vf.get("name", ""))
+            if _kch_is_blocked_media(_vname):
+                log.info("[GUARD-SKIP] Bo qua tep khong hop le / da thu hoi: %s", _vname)
+                continue
+            if _kch_is_stem_locked(_vname, _kch_locked_stems):
+                log.info("[STEM-LOCK SKIP] Bo qua %s vi da co trong PUBLISHED_HISTORY.json", _vname)
+                continue
             if (not str(vf.get("name","")).startswith("RN_")) and (lambda _m: bool(_m) and int(_m.group(1)) in _hist_locked_kys)(re.search(r"(?:ky|ep0*)(\d+)", str(vf.get("name","")), re.I)):
                 log.info("[HISTORY-LOCK SKIP] Bo qua %s vi Ky da xuat ban", vf.get("name"))
                 continue
@@ -1182,6 +1195,13 @@ def main():
 
         # 2. FACEBOOK 9:16 (2 trang)
         for vf in fb_files:
+            _vname = str(vf.get("name", ""))
+            if _kch_is_blocked_media(_vname):
+                log.info("[GUARD-SKIP] Bo qua tep khong hop le / da thu hoi: %s", _vname)
+                continue
+            if _kch_is_stem_locked(_vname, _kch_locked_stems):
+                log.info("[STEM-LOCK SKIP] Bo qua %s vi da co trong PUBLISHED_HISTORY.json", _vname)
+                continue
             if (not str(vf.get("name","")).startswith("RN_")) and (lambda _m: bool(_m) and int(_m.group(1)) in _hist_locked_kys)(re.search(r"(?:ky|ep0*)(\d+)", str(vf.get("name","")), re.I)):
                 log.info("[HISTORY-LOCK SKIP] Bo qua %s vi Ky da xuat ban", vf.get("name"))
                 continue
@@ -1220,7 +1240,11 @@ def main():
                 seen_book_kys = set()
                 candidates = []
                 for vf in fb_files:
-                    if not (vf.get("name") or "").lower().endswith(".mp4"):
+                    _vname = str(vf.get("name", ""))
+                    if _kch_is_blocked_media(_vname):
+                        continue
+                    if _kch_is_stem_locked(_vname, _kch_locked_stems):
+                        log.info("[STEM-LOCK SKIP] Bo qua Shorts %s vi da co trong PUBLISHED_HISTORY.json", _vname)
                         continue
                     if vf["id"] in done_shorts_ids:
                         continue
