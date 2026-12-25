@@ -511,7 +511,7 @@ def render_and_master_stems(sf_path: str, stem_files, out_dir: Path, master_m4a:
         "ffmpeg", "-y",
         "-i", str(w_rhythm), "-i", str(w_harmony), "-i", str(w_lead), "-i", str(w_gong),
         "-filter_complex", filter_complex, "-map", "[out]",
-        "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "320k", str(master_m4a)
+        "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "384k", str(master_m4a)
     ])
 
 

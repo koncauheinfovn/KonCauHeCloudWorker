@@ -41,7 +41,7 @@ def verify_or_repair_mp4(mp4_path) -> str:
             "-c:v", "libx264", "-preset", "fast", "-crf", "20",
             "-profile:v", "high", "-level", "4.1",
             "-pix_fmt", "yuv420p", "-r", "30",
-            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+            "-c:a", "aac", "-b:a", "384k", "-ar", "48000", "-ac", "2",
             "-movflags", "+faststart",
             fixed_path,
         ],

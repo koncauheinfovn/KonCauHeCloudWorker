@@ -200,7 +200,7 @@ def build_scene_video_pro(scene_items, out_mp4: Path, size: str, intro: str = ""
         exec_cmd([
             "ffmpeg", "-y", "-i", intro,
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k",
+            "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
             "-f", "mpegts", str(ip)
         ], check=True, capture_output=True)
         ts_parts.append(str(ip))
@@ -237,7 +237,7 @@ def build_scene_video_pro(scene_items, out_mp4: Path, size: str, intro: str = ""
             "-filter_complex", vf,
             "-map", vmap, "-map", "1:a",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
             "-shortest", "-f", "mpegts", str(clip_ts)
         ], check=True, capture_output=True)
         body_clips.append(str(clip_ts))
@@ -260,7 +260,7 @@ def build_scene_video_pro(scene_items, out_mp4: Path, size: str, intro: str = ""
         exec_cmd([
             "ffmpeg", "-y", *minp, "-filter_complex", af,
             "-map", "0:v", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k",
+            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
             "-shortest", "-f", "mpegts", str(body_final)
         ], check=True, capture_output=True)
         ts_parts.append(str(body_final))
@@ -272,7 +272,7 @@ def build_scene_video_pro(scene_items, out_mp4: Path, size: str, intro: str = ""
         exec_cmd([
             "ffmpeg", "-y", "-i", outro,
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k",
+            "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
             "-f", "mpegts", str(op)
         ], check=True, capture_output=True)
         ts_parts.append(str(op))
@@ -280,7 +280,7 @@ def build_scene_video_pro(scene_items, out_mp4: Path, size: str, intro: str = ""
     exec_cmd([
         "ffmpeg", "-y", "-fflags", "+genpts", "-i", "concat:" + "|".join(ts_parts),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high", "-level", "4.1",
-        "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+        "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "384k", "-ar", "48000", "-ac", "2",
         "-movflags", "+faststart", str(out_mp4)
     ], check=True, capture_output=True)
 
@@ -602,7 +602,7 @@ def build_scene_video_pro(scene_items, out_mp4, size, intro="", outro="", bgm=""
     _exec_ff([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(flist),
         "-c:v", "copy",
-        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+        "-c:a", "aac", "-b:a", "384k", "-ar", "48000", "-ac", "2",
         "-movflags", "+faststart", str(out_mp4)
     ], check=True, capture_output=True)
 

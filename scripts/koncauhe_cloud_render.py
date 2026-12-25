@@ -276,7 +276,7 @@ def _kch_gemini_tts_to_wav(text: str, out_wav: Path, voice_name: str = "Orus") -
         wf.setframerate(24000)
         wf.writeframes(bytes(pcm_all))
     # Chuyển sang đúng định dạng đích (mp3/wav 48kHz stereo 192k)
-    cmd = ["ffmpeg", "-y", "-i", str(raw_wav), "-ar", "48000", "-ac", "2", "-b:a", "192k", str(out_wav)]
+    cmd = ["ffmpeg", "-y", "-i", str(raw_wav), "-ar", "48000", "-ac", "2", "-b:a", "384k", str(out_wav)]
     r = _sp.run(cmd, capture_output=True, text=True)
     try:
         raw_wav.unlink(missing_ok=True)
@@ -409,7 +409,7 @@ def build_video(audio_mp3: str, title_text: str, out_mp4: str, size: str, intro:
     cmd = ["ffmpeg", "-y"] + inputs
     if f_parts:
         cmd += ["-filter_complex", ";".join(f_parts)]
-    cmd += ["-map", v_map, "-map", a_map, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-b:a", "192k", "-shortest", body_mp4]
+    cmd += ["-map", v_map, "-map", a_map, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-b:a", "384k", "-shortest", body_mp4]
     subprocess.run(cmd, check=True, capture_output=True)
 
     parts = [p for p in [intro, body_mp4, outro] if p and os.path.exists(p)]
@@ -423,12 +423,12 @@ def build_video(audio_mp3: str, title_text: str, out_mp4: str, size: str, intro:
         subprocess.run([
             "ffmpeg", "-y", "-i", p,
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
             "-f", "mpegts", np
         ], check=True, capture_output=True)
         norm_parts.append(np)
     concat_str = "concat:" + "|".join(norm_parts)
-    subprocess.run(["ffmpeg", "-y", "-fflags", "+genpts", "-i", concat_str, "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0", "-crf", "21", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out_mp4], check=True, capture_output=True)
+    subprocess.run(["ffmpeg", "-y", "-fflags", "+genpts", "-i", concat_str, "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0", "-crf", "21", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "384k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out_mp4], check=True, capture_output=True)
 
 def _load_gemini_pro_draft_from_drive(drive, target_ky: int, work_dir: str):
     """Uu tien doc ban thao da do Gemini Pro soan & kiem dinh san tren Google Drive (RENDER_NOW_KY{ky:02d}*.json)."""
@@ -917,7 +917,9 @@ def main():
             print(f"[PREBUILT-DL WARN] fid={fid}: {_ex_dl}")
             return False
 
-    _is_karaoke_pkg = isinstance(_draft_data, dict) and ("KARAOKE" in str(_draft_data.get("mode") or _draft_data.get("content_type") or "").upper() or isinstance(_draft_data.get("karaoke_lyrics_timed"), list))
+    _is_true_karaoke = isinstance(_draft_data, dict) and ("KARAOKE" in str(_draft_data.get("mode") or _draft_data.get("content_type") or "").upper() or (isinstance(_draft_data.get("karaoke_lyrics_timed"), list) and len(_draft_data.get("karaoke_lyrics_timed")) > 0))
+    _has_prebuilt_mix = isinstance(_draft_data, dict) and isinstance(_draft_data.get("audio_config"), dict) and bool(str(_draft_data["audio_config"].get("bgm_karaoke_drive_id") or "").strip())
+    _is_karaoke_pkg = _is_true_karaoke or _has_prebuilt_mix
     if _is_karaoke_pkg:
         print("[KARAOKE FFMPEG-ONLY] Detected Karaoke package — rendering directly with prebuilt 48kHz BGM, 16:9/9:16 images, and synced ASS lyrics (zero TTS)!", flush=True)
         _acfg = _draft_data.get("audio_config") if isinstance(_draft_data.get("audio_config"), dict) else {}
@@ -1063,14 +1065,43 @@ def main():
                     f"[lg_p][lg_mask]alphamerge[lg];"
                     f"[vsub][lg]overlay=W-w-{_lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
                 )
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             else:
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "256k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             print(f"[KARAOKE OK] Built {out_path} ({w}x{h}) — Modern 2-Line A/B + Pulsing Logo", flush=True)
+        def _wrap_shared_io(body_mp4, intro_p, outro_p, w, h):
+            parts = [x for x in (intro_p, body_mp4, outro_p) if x and os.path.exists(str(x))]
+            if len(parts) <= 1:
+                return
+            norm_ts = []
+            for pi, src_p in enumerate(parts):
+                tp = os.path.join(_scene_dir, f"wio_{w}x{h}_{pi}.ts")
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", str(src_p),
+                    "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
+                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
+                    "-f", "mpegts", tp
+                ], check=True, capture_output=True)
+                norm_ts.append(tp)
+            tmp_out = body_mp4 + ".wio.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-fflags", "+genpts", "-i", "concat:" + "|".join(norm_ts),
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
+                "-movflags", "+faststart", tmp_out
+            ], check=True, capture_output=True)
+            os.replace(tmp_out, body_mp4)
+            print(f"[SHARED-IO OK] Attached SHARED_INTRO + SHARED_OUTRO ({w}x{h}, 384k) for non-Karaoke", flush=True)
+
         if args.aspect in ("both", "16:9"):
             _build_karaoke_mp4(mp4_16x9, 1920, 1080, "image_16x9_id")
+            if not _is_true_karaoke:
+                _wrap_shared_io(mp4_16x9, assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""), assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""), 1920, 1080)
         if args.aspect in ("both", "9:16"):
             _build_karaoke_mp4(mp4_9x16, 1080, 1920, "image_9x16_id")
+            if not _is_true_karaoke:
+                _wrap_shared_io(mp4_9x16, assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""), assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""), 1080, 1920)
     if not _is_karaoke_pkg:
         for _i, _sc in enumerate(_pro_scenes, 1):
             _wav = Path(_scene_dir) / f"scene_{_i:02d}.wav"
@@ -1194,7 +1225,8 @@ def main():
     _next_title = str(_next_entry.get("name") or "") if _next_entry else "Kỳ tiếp theo"
     _sp_top = (_draft_data.get("social_posts") if isinstance(_draft_data, dict) and isinstance(_draft_data.get("social_posts"), dict) else {})
     _pre_yt = str((_d_st.get("yt_post_text") if isinstance(locals().get("_d_st"), dict) else "") or ((_sp_top.get("youtube_16x9") or {}).get("description") if isinstance(_sp_top.get("youtube_16x9"), dict) else "") or _sp_top.get("youtube_post") or "").strip()
-    _pre_fb = str((_d_st.get("fb_post_text") if isinstance(locals().get("_d_st"), dict) else "") or ((_sp_top.get("facebook_9x16") or {}).get("caption") if isinstance(_sp_top.get("facebook_9x16"), dict) else "") or _sp_top.get("facebook_post") or "").strip()
+    _fb_obj = (_sp_top.get("facebook_9x16") if isinstance(_sp_top.get("facebook_9x16"), dict) else {})
+    _pre_fb = str((_d_st.get("fb_post_text") if isinstance(locals().get("_d_st"), dict) else "") or _fb_obj.get("post_text") or _fb_obj.get("caption") or _fb_obj.get("description") or _sp_top.get("facebook_post") or "").strip()
     if _pre_yt and _pre_fb:
         _yt_post, _fb_post = _pre_yt, _pre_fb
         print(f"[FFMPEG-ONLY] Dung bai dang 7 phan co san tu Gemini (0 API call)")
