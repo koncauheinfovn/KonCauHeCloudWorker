@@ -957,8 +957,8 @@ def main():
                 f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 2\n\n"
                 "[V4+ Styles]\n"
                 "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-                f"Style: RowA,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,1,{_x_l},80,40,1\n"
-                f"Style: RowB,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,3,80,{_x_l},40,1\n"
+                f"Style: RowA,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,1,{_x_l},80,40,1\n"
+                f"Style: RowB,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,3,80,{_x_l},40,1\n"
                 f"Style: Dots,DejaVu Sans,{_fs_dot},&H004FD5FF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,1,{_x_l},80,40,1\n"
                 f"Style: TopCTA,DejaVu Sans,{_fs_cta},&H004FD5FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,3,2,0,8,60,60,36,1\n\n"
                 "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -978,6 +978,48 @@ def main():
                     parts.append(f"{{\\kf{cs}}}{w0}")
                 return " ".join(parts)
 
+            def _mk_kf_from_words(word_objs):
+                if not word_objs:
+                    return ""
+                parts = []
+                prev_e = float(word_objs[0].get("s", 0.0))
+                for wi, wo in enumerate(word_objs):
+                    w_txt = str(wo.get("w") or "")
+                    ws = float(wo.get("s", prev_e))
+                    we = max(ws + 0.08, float(wo.get("e", ws + 0.12)))
+                    sp = bool(wo.get("sp", True))
+                    gap = ws - prev_e
+                    if wi > 0 and gap >= 0.05:
+                        gap_cs = int(round(gap * 100))
+                        if gap_cs > 0:
+                            parts.append(f"{{\\k{gap_cs}}}")
+                    dur_cs = max(8, int(round((we - ws) * 100)))
+                    parts.append(f"{{\\kf{dur_cs}}}{w_txt}{' ' if sp and wi < len(word_objs) - 1 else ''}")
+                    prev_e = max(prev_e, we)
+                return "".join(parts).rstrip()
+
+            def _join_words_plain(word_objs):
+                return "".join(
+                    f"{str(wo.get('w') or '')}{' ' if bool(wo.get('sp', True)) and wi < len(word_objs) - 1 else ''}"
+                    for wi, wo in enumerate(word_objs)
+                ).rstrip()
+
+            def _wrap_words_smart(word_objs, lim):
+                plain = _join_words_plain(word_objs)
+                if len(plain) <= lim or len(word_objs) <= 1:
+                    return [word_objs]
+                mid = len(word_objs) // 2
+                best_split = mid
+                if not bool(word_objs[mid - 1].get("sp", True)):
+                    for offset in range(1, len(word_objs)):
+                        for cand in (mid - offset, mid + offset):
+                            if 1 <= cand < len(word_objs) and bool(word_objs[cand - 1].get("sp", True)):
+                                best_split = cand
+                                break
+                        if best_split != mid:
+                            break
+                return [word_objs[:best_split], word_objs[best_split:]]
+
             def _split_short(txt, lim):
                 txt = _re_k.sub(r"\{[^}]*\}", "", txt).replace("\\N", " ").strip()
                 txt = " ".join(txt.split())
@@ -996,23 +1038,34 @@ def main():
                 _t1 = max(_t0 + 0.4, float(_ln.get("end", _t0 + 3.0)))
                 if _ln.get("type") == "countdown":
                     _dots = str(_ln.get("dots") or "● ● ●")
-                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})}}{_dots}")
+                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})\\t(0,120,\\fscx122\\fscy122)\\t(120,280,\\fscx100\\fscy100)}}{_dots}")
                     continue
                 _raw_tx = str(_ln.get("text") or "").strip()
-                if not _raw_tx:
+                _word_objs = _ln.get("words") if isinstance(_ln.get("words"), list) else []
+                if not _raw_tx and not _word_objs:
                     continue
                 if "●" in _raw_tx and "\\N" in _raw_tx:
                     _dpart = _re_k.sub(r"\{[^}]*\}", "", _raw_tx.split("\\N")[0]).strip()
-                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})}}{_dpart}")
+                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})\\t(0,120,\\fscx122\\fscy122)\\t(120,280,\\fscx100\\fscy100)}}{_dpart}")
                     continue
-                _first_line = _raw_tx.split("\\N")[0]
-                _chunks = _split_short(_first_line, _max_ch)
-                _span = (_t1 - _t0) / max(1, len(_chunks))
-                for _ci, _ch in enumerate(_chunks):
-                    _lyric_items.append((_t0 + _ci * _span, _t0 + (_ci + 1) * _span, _ch))
+                if _word_objs:
+                    _w_chunks = _wrap_words_smart(_word_objs, _max_ch)
+                    for _ch_words in _w_chunks:
+                        if not _ch_words:
+                            continue
+                        _c_t0 = float(_ch_words[0].get("s", _t0))
+                        _c_t1 = max(_c_t0 + 0.15, float(_ch_words[-1].get("e", _t1)))
+                        _ch_plain = _join_words_plain(_ch_words)
+                        _lyric_items.append((_c_t0, _c_t1, _ch_plain, _ch_words))
+                else:
+                    _first_line = _raw_tx.split("\\N")[0]
+                    _chunks = _split_short(_first_line, _max_ch)
+                    _span = (_t1 - _t0) / max(1, len(_chunks))
+                    for _ci, _ch in enumerate(_chunks):
+                        _lyric_items.append((_t0 + _ci * _span, _t0 + (_ci + 1) * _span, _ch, None))
 
             # Build strictly 2-line alternating A/B stationary karaoke (NEVER 3 rows!)
-            for _idx, (_t0, _t1, _ch) in enumerate(_lyric_items):
+            for _idx, (_t0, _t1, _ch, _ch_words) in enumerate(_lyric_items):
                 _is_a = (_idx % 2 == 0)
                 _style = "RowA" if _is_a else "RowB"
                 _pos = f"{{\\an1\\pos({_x_l},{_y_a})}}" if _is_a else f"{{\\an3\\pos({_x_r},{_y_b})}}"
@@ -1023,9 +1076,9 @@ def main():
                 if _idx + 2 < len(_lyric_items):
                     _post = min(_post, _lyric_items[_idx + 2][0] - 0.10)
                 if _pre < _t0 - 0.05:
-                    _ev.append(f"Dialogue: 1,{_fmt_ass_t(_pre)},{_fmt_ass_t(_t0)},{_style},,0,0,0,,{_pos}{{\\fad(180,0)\\c&H00FFFFFF&}}{_ch}")
-                _kf_tx = _mk_kf(_ch, max(0.3, _t1 - _t0))
-                _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},{_style},,0,0,0,,{_pos}{_kf_tx}")
+                    _ev.append(f"Dialogue: 1,{_fmt_ass_t(_pre)},{_fmt_ass_t(_t0)},{_style},,0,0,0,,{_pos}{{\\fad(180,0)\\c&H00FFFFFF&\\alpha&H40&}}{_ch}")
+                _kf_tx = _mk_kf_from_words(_ch_words) if _ch_words else _mk_kf(_ch, max(0.3, _t1 - _t0))
+                _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},{_style},,0,0,0,,{_pos}{{\\fscx104\\fscy104}}{_kf_tx}")
                 if _post > _t1 + 0.05:
                     _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t1)},{_fmt_ass_t(_post)},{_style},,0,0,0,,{_pos}{{\\fad(0,180)\\c&H004FD5FF&}}{_ch}")
 
