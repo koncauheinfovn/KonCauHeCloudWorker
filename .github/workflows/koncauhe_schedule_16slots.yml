@@ -119,7 +119,7 @@ jobs:
           # 2) Karaoke slot or explicit KARAOKE_THANH_CA mode
           if target_mode == "KARAOKE_THANH_CA":
               kq = f"'{QUEUE_FOLDER}' in parents and (name contains 'RENDER_NOW_KARAOKE_' or name contains 'KARAOKE_' or name contains 'RENDER_NOW_') and name contains '.json' and trashed = false"
-              kres = drive.files().list(q=kq, orderBy="modifiedTime desc", pageSize=25, fields="files(id,name,modifiedTime)").execute().get("files", [])
+              kres = drive.files().list(q=kq, orderBy="name asc", pageSize=25, fields="files(id,name,modifiedTime)").execute().get("files", [])
               for f in kres:
                   fname = f.get("name", "")
                   if fname.startswith(("DONE_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_")) or not fname.endswith(".json"):
