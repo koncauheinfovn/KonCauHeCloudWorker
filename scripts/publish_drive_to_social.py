@@ -65,10 +65,29 @@ def parse_posts(post_text: str):
 
 
 def get_or_create_playlist(yt, title: str) -> str:
-    req = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute()
-    for item in req.get("items", []):
-        if item["snippet"]["title"].strip().lower() == title.strip().lower():
-            return item["id"]
+  #   req = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute()
+  #   for item in req.get("items", []):
+  #       if item["snippet"]["title"].strip().lower() == title.strip().lower():
+  #           return item["id"] 
+    target_key = _kch_norm_pl_key(title)
+    best_id, best_count = "", -1
+    page_token = None
+    try:
+        while True:
+            req = yt.playlists().list(part="snippet,contentDetails", mine=True, maxResults=50, pageToken=page_token).execute()
+            for item in req.get("items", []):
+                if _kch_norm_pl_key((item.get("snippet") or {}).get("title", "")) == target_key:
+                    cnt = int((item.get("contentDetails") or {}).get("itemCount") or 0)
+                    if cnt > best_count:
+                        best_id, best_count = item["id"], cnt
+             page_token = req.get("nextPageToken")
+            if not page_token:
+                break
+    except Exception as e:
+        print(f"[WARN] Could not list YouTube playlists: {e}")
+        return ""
+    if best_id:
+        return best_id
     created = yt.playlists().insert(
         part="snippet,status",
         body={
@@ -154,7 +173,7 @@ def publish_facebook_resumable(page_name: str, page_id: str, token: str, video_p
 # === KCH_YT_UNIQUE_PLAYLIST_AND_PAIRED_SHORTS ===
 def _kch_norm_pl_key(s: str) -> str:
     import unicodedata as _ud, re as _re
-    s = _ud.normalize("NFD", str(s or "")).encode("ascii", "ignore").decode("ascii")
+    s = _ud.normalize("NFD", str(s or "")).replace("đ", "d").replace("Đ", "D").encode("ascii", "ignore").decode("ascii")
     s = _re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
     return s
 
