@@ -48,6 +48,7 @@ jobs:
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           INPUT_KY: ${{ github.event.inputs.ky || '0' }}
+          INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -114,7 +115,7 @@ jobs:
           # Sync any newer Gemini-created LIVE_PIPELINE_PROGRESS.json into the pinned LIVE_PROGRESS_ID
           try:
               pq = f"'{QUEUE_FOLDER}' in parents and name = 'LIVE_PIPELINE_PROGRESS.json' and trashed = false"
-              pres = drv.files().list(q=pq, orderBy="modifiedTime desc", pageSize=5, fields="files(id,modifiedTime)").execute()
+              pres = drv.files().list(q=pq, orderBy="createdTime asc", pageSize=5, fields="files(id,modifiedTime)").execute()
               pfiles = pres.get("files", [])
               if pfiles and pfiles[0]["id"] != LIVE_PROGRESS_ID:
                   newest_raw = drv.files().get_media(fileId=pfiles[0]["id"]).execute().decode("utf-8", errors="ignore")
@@ -126,8 +127,38 @@ jobs:
               print(f"[AUTO-QUEUE] Progress sync note: {exc}")
 
           q = f"'{QUEUE_FOLDER}' in parents and (name contains 'RENDER_NOW_' or name contains 'KARAOKE_') and name contains '.json' and trashed = false"
-          res = drv.files().list(q=q, orderBy="modifiedTime desc", pageSize=15, fields="files(id,name,modifiedTime)").execute()
-          files = [f for f in res.get("files", []) if not f["name"].startswith(("DONE_", "RUNNING_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
+          res = drv.files().list(q=q, orderBy="createdTime asc", pageSize=15, fields="files(id,name,createdTime,modifiedTime)").execute()
+          files = [f for f in res.get("files", []) if not f["name"].startswith(("DONE_", "RUNNING_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "HOLD_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
+
+          import re as _re
+          _now_vn = datetime.datetime.utcnow() + datetime.timedelta(hours=7)
+          _slot_idx = ((_now_vn.hour * 60 + _now_vn.minute + 15) // 90) % 16
+          _prefer_karaoke = (_slot_idx % 2 == 1)
+          _mode_in = str(os.environ.get('INPUT_MODE') or 'auto').strip().upper()
+          if _mode_in == 'KARAOKE':
+              _prefer_karaoke = True
+          elif _mode_in == 'AUDIOSTORY':
+              _prefer_karaoke = False
+          def _kch_sort_key(f):
+              nm = str(f.get('name') or '')
+              up = nm.upper()
+              ts = str(f.get('createdTime') or f.get('modifiedTime') or '')
+              m_ky = _re.search(r'KY(\d+)', up)
+              m_bai = _re.search(r'BAI(\d+)', up)
+              is_k = ('KARAOKE' in up) or bool(m_bai)
+              is_as = (not is_k) and bool(m_ky)
+              if not is_k and not is_as:
+                  return (0, 0, 0, ts, nm)
+              if is_k:
+                  tier = 1 if _prefer_karaoke else 2
+                  num = int(m_bai.group(1)) if m_bai else 9999
+                  tone = 0 if 'TONE_GOC' in up else (1 if 'TONE_NAM' in up else (2 if 'TONE_NU' in up else 3))
+                  return (tier, num, tone, ts, nm)
+              tier = 2 if _prefer_karaoke else 1
+              num = int(m_ky.group(1)) if m_ky else 9999
+              return (tier, num, 0, ts, nm)
+          files.sort(key=_kch_sort_key)
+          print(f"[AUTO-QUEUE-FIFO] VN={_now_vn.strftime('%H:%M')} slot={_slot_idx} prefer={'KARAOKE' if _prefer_karaoke else 'AUDIOSTORY'} order={[x['name'] for x in files[:6]]}")
 
           chosen = None
           chosen_data = None
