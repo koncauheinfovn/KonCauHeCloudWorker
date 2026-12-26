@@ -124,60 +124,126 @@ def purge_all_3_tiers_keep_post_id_only(drive_service, job_payload, published_id
     }
 
 def sweep_after_publish_from_env():
-    """Chạy tự động ở bước cuối GitHub Actions sau khi upload MXH thành công: dọn sạch Drive + GitHub, chỉ giữ mã ID bài đăng."""
+    """Chay tu dong o buoc cuoi GitHub Actions: xoa sach 3 tang (DONE/RECALLED/ARCHIVED/BAK/MP4/TXT da dang), chi giu ID bai dang."""
     import base64
+    import gzip
+    import io
     from google.oauth2.credentials import Credentials
+    from google.auth.transport.requests import Request
     from googleapiclient.discovery import build
+    from googleapiclient.http import MediaIoBaseUpload
 
-    token_b64 = os.environ.get("GOOGLE_TOKEN_B64") or os.environ.get("GDRIVE_TOKEN_B64") or ""
-    token_json = os.environ.get("GOOGLE_TOKEN_JSON") or ""
+    QUEUE_FOLDER = "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
+    OUT_16X9_FOLDER = "1OFCV9HhT0osJFJ7Ea68oZcPwC2oyF6AB"
+    OUT_9X16_FOLDER = "1ekmPG73rJq3xhx0zjEm29v8wsZnnW2fD"
+    OUT_TXT_FOLDER = "1OiogHwNNiRQA12gTnoqEq9QmEJuqOtzT"
+    SYSTEM_KEEP_NAMES = {
+        "PUBLISHED_HISTORY.json",
+        "VIDEO_LEDGER.json",
+        "LIVE_PIPELINE_PROGRESS.json",
+        "SCREEN_COMMAND_CONFIG.json",
+        "GEMINI_RENDER_QUEUE.json",
+        "koncauhe_master.db",
+        "publish_options.json",
+    }
+
+    def _load_creds():
+        for k in ("GDRIVE_TOKEN_JSON", "GOOGLE_DRIVE_TOKEN_JSON", "GOOGLE_TOKEN_JSON"):
+            raw = (os.environ.get(k) or "").strip()
+            if raw.startswith("{"):
+                return Credentials.from_authorized_user_info(json.loads(raw))
+        for k in ("KCH_TOKEN_DRIVE_B64", "GOOGLE_TOKEN_B64", "GDRIVE_TOKEN_B64"):
+            b64 = (os.environ.get(k) or "").strip()
+            if b64:
+                raw_b = base64.b64decode(b64)
+                if raw_b[:2] == b"\x1f\x8b":
+                    raw_b = gzip.decompress(raw_b)
+                return Credentials.from_authorized_user_info(json.loads(raw_b.decode("utf-8")))
+        if os.path.isfile("token_drive_sheets.json"):
+            return Credentials.from_authorized_user_file("token_drive_sheets.json")
+        return None
+
     drive_service = None
     try:
-        if token_b64:
-            info = json.loads(base64.b64decode(token_b64).decode("utf-8"))
-            drive_service = build("drive", "v3", credentials=Credentials.from_authorized_user_info(info))
-        elif token_json:
-            info = json.loads(token_json)
-            drive_service = build("drive", "v3", credentials=Credentials.from_authorized_user_info(info))
-        elif os.path.isfile("token_drive_sheets.json"):
-            drive_service = build("drive", "v3", credentials=Credentials.from_authorized_user_file("token_drive_sheets.json"))
+        creds = _load_creds()
+        if creds:
+            if creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+            drive_service = build("drive", "v3", credentials=creds, cache_discovery=False)
     except Exception as e:
         print("[PURGE_WARN] Drive auth skipped:", e)
 
     deleted_drive = 0
     if drive_service:
-        # 1. Xóa toàn bộ DONE_RENDER_NOW_*.json trong thư mục hàng đợi (giữ nguyên tệp hệ thống)
-        q_queue = "'1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH' in parents and name contains 'DONE_' and trashed = false"
-        for it in drive_service.files().list(q=q_queue, fields="files(id,name)").execute().get("files", []):
-            if _del_drive(drive_service, it["id"]):
-                deleted_drive += 1
-        # 2. Xóa các tệp MP4 đã có mã đăng trong PUBLISHED_HISTORY.json
+        # 1. Xoa sach DONE_, RECALLED_, ARCHIVE_, ARCHIVED_, BLOCKED_, *.bak trong hang doi & 3 thu muc output
+        dead_prefixes = ("DONE_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "TRASH_", "TMP_")
+        for folder_id in (QUEUE_FOLDER, OUT_16X9_FOLDER, OUT_9X16_FOLDER, OUT_TXT_FOLDER):
+            pt = None
+            while True:
+                res = drive_service.files().list(
+                    q=f"'{folder_id}' in parents and trashed = false",
+                    fields="nextPageToken, files(id, name)",
+                    pageSize=100,
+                    pageToken=pt,
+                ).execute()
+                for it in res.get("files", []):
+                    nm = str(it.get("name") or "")
+                    up = nm.upper()
+                    if nm in SYSTEM_KEEP_NAMES or it["id"] in PROTECTED_IDS:
+                        continue
+                    if up.startswith(dead_prefixes) or up.endswith(".BAK"):
+                        if _del_drive(drive_service, it["id"]):
+                            deleted_drive += 1
+                pt = res.get("nextPageToken")
+                if not pt:
+                    break
+
+        # 2. Tim dong PUBLISHED_HISTORY.json va xoa sach moi MP4/TXT da dang co trong lich su
         try:
-            raw = drive_service.files().get_media(fileId="1FIL6eTEhbB3SsWxvRsRZ2JmToVpAoItx").execute()
-            hist = json.loads(raw.decode("utf-8", "ignore"))
-            for rec in hist.get("records", []):
-                if rec.get("url") and rec.get("file_id") and not rec.get("purged"):
-                    if _del_drive(drive_service, rec["file_id"]):
-                        deleted_drive += 1
+            h_res = drive_service.files().list(
+                q=f"'{QUEUE_FOLDER}' in parents and name = 'PUBLISHED_HISTORY.json' and trashed = false",
+                fields="files(id)",
+                pageSize=5,
+            ).execute().get("files", [])
+            if h_res:
+                hist_id = h_res[0]["id"]
+                raw = drive_service.files().get_media(fileId=hist_id).execute()
+                hist = json.loads(raw.decode("utf-8", "ignore"))
+                changed = False
+                for rec in hist.get("records", []):
+                    if rec.get("url") and rec.get("file_id") and not rec.get("purged"):
+                        if _del_drive(drive_service, rec["file_id"]):
+                            deleted_drive += 1
                         rec["purged"] = True
-            # 3. Xóa thư mục tài nguyên tạm RN_*_Assets đã xử lý
+                        changed = True
+                if changed:
+                    media = MediaIoBaseUpload(
+                        io.BytesIO(json.dumps(hist, ensure_ascii=False, indent=2).encode("utf-8")),
+                        mimetype="application/json",
+                    )
+                    drive_service.files().update(fileId=hist_id, media_body=media, fields="id").execute()
+        except Exception as e:
+            print("[PURGE_WARN] History sweep:", e)
+
+        # 3. Xoa thu muc tai nguyen tam *_Assets va phan manh 6MB trong 00_Video_Chunks
+        try:
             q_assets = "'1pHJdbtxP-rzaxkrsE25RgJDAwOPEkgQC' in parents and name contains '_Assets' and trashed = false"
             for fol in drive_service.files().list(q=q_assets, fields="files(id,name)").execute().get("files", []):
                 if _del_drive(drive_service, fol["id"]):
                     deleted_drive += 1
-            # 4. Xóa phân mảnh 6MB trong 00_Video_Chunks
             q_chunks = "'1n1Emf_aw2NY3SF1g1nwm4_Jr1BBHK5sD' in parents and trashed = false"
             for ch in drive_service.files().list(q=q_chunks, fields="files(id,name)").execute().get("files", []):
                 if _del_drive(drive_service, ch["id"]):
                     deleted_drive += 1
         except Exception as e:
-            print("[PURGE_WARN] History sweep:", e)
+            print("[PURGE_WARN] Assets/chunks sweep:", e)
 
     gh_deleted = _purge_github_artifacts_and_caches(
         os.environ.get("GITHUB_REPOSITORY", ""),
         os.environ.get("GITHUB_TOKEN", ""),
     )
     print(f"[3TIER_PURGE_DONE] drive_deleted={deleted_drive} github_artifacts_caches_deleted={gh_deleted}")
+
 
 if __name__ == "__main__":
     sweep_after_publish_from_env()

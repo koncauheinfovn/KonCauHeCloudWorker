@@ -215,6 +215,10 @@ jobs:
           python3 github_drive_to_social.py
 
       - name: 3-Tier Post-Publish Purge (Keep Post IDs Only)
+        if: always()
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
         run: python3 scripts/kch_post_publish_purge.py || true
