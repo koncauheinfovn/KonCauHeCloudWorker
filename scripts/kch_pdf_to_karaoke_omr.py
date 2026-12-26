@@ -50,8 +50,23 @@ def find_soundfont(test_dir: Path) -> str:
     m.tracks.append(tr)
     m.save(str(tiny_mid))
 
-    candidates = [p for p in SOUNDFONT_CANDIDATES if os.path.isfile(p)]
-    for extra in glob.glob("/usr/share/sounds/sf3/*.sf3") + glob.glob("/usr/share/sounds/sf2/*.sf2"):
+    repo_root = Path(__file__).resolve().parent.parent
+    custom_dirs = [
+        repo_root / "soundfonts",
+        repo_root / "assets" / "soundfonts",
+        Path("/usr/local/share/soundfonts"),
+    ]
+    candidates = []
+    for cdir in custom_dirs:
+        if cdir.is_dir():
+            for pat in ("*.sf3", "*.sf2"):
+                for fp in sorted(cdir.glob(pat)):
+                    if str(fp) not in candidates:
+                        candidates.append(str(fp))
+    for p in SOUNDFONT_CANDIDATES:
+        if os.path.isfile(p) and p not in candidates:
+            candidates.append(p)
+    for extra in sorted(glob.glob("/usr/share/sounds/sf3/*.sf3") + glob.glob("/usr/share/sounds/sf2/*.sf2")):
         if extra not in candidates:
             candidates.append(extra)
 
@@ -321,7 +336,170 @@ def synthesize_bronze_gong_stem(gong_hits, total_sec: float, wav_out: Path, sr: 
     wavfile.write(str(wav_out), sr, (stereo * 32767.0).astype(np.int16))
 
 
-def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0, force_passes: int = 0, arrangement: str = "TAY_NGUYEN_PRIMARY"):
+def select_tay_nguyen_ensemble(score_data, title: str = ""):
+    key_str = str(score_data.get("key", "")).strip()
+    ts_str = str(score_data.get("time_signature", "4/4")).strip()
+    bpm = float(score_data.get("bpm", 80.0))
+    total_bars = max(1, int(score_data.get("total_bars", 1)))
+    notes = score_data.get("notes", []) or []
+
+    is_minor = "minor" in key_str.lower() or (len(key_str) > 0 and key_str.endswith("m") and not key_str.lower().endswith("dim"))
+    pitches = [int(n["midi"]) for n in notes if "midi" in n]
+    pitch_range = (max(pitches) - min(pitches)) if len(pitches) >= 2 else 0
+    note_density = round(len(notes) / float(total_bars), 2)
+
+    analysis_features = {
+        "key": key_str,
+        "is_minor": is_minor,
+        "time_signature": ts_str,
+        "bpm": bpm,
+        "total_bars": total_bars,
+        "note_count": len(notes),
+        "pitch_range": pitch_range,
+        "note_density": note_density,
+        "title": title,
+    }
+
+    if ts_str in ("3/4", "6/8"):
+        ensemble_id = "TAY_NGUYEN_DU_DUONG_3_4"
+        ensemble_name = "Tay Nguyen Du Duong 3/4"
+        rhythm_specs = [
+            (2, 32,  64, 18,  8,  92, "Acoustic Upright Bass"),
+            (4, 116, 54, 42,  0,  96, "Trong Hogor Taiko"),
+            (7, 117, 74, 38,  0,  80, "Trong Tay Nguyen Tom"),
+            (10, 115, 86, 28, 0,  66, "Go Tre Woodblock"),
+            (9, 0,   64, 24,  0,  50, "Soft Shaker Only"),
+        ]
+        harmony_specs = [
+            (5, 46,  36, 58, 16, 106, "Dan Goong 46"),
+            (0, 107, 88, 56, 14,  88, "Dan Goong 107"),
+            (11, 108, 48, 58, 18, 92, "Dan Da 108"),
+            (1, 24,  76, 48, 16,  86, "Guitar Nylon 24"),
+            (3, 48,  42, 76, 28,  60, "Strings 48"),
+        ]
+        lead_specs = [
+            (6, 79,  68, 74, 20, 102, "Sao Bau 79"),
+            (8, 73,  56, 70, 18,  88, "Sao Truc 73"),
+        ]
+    elif is_minor and bpm <= 78:
+        ensemble_id = "TAY_NGUYEN_TRANG_NGHIEM"
+        ensemble_name = "Tay Nguyen Trang Nghiem"
+        rhythm_specs = [
+            (2, 32,  64, 20,  8,  90, "Acoustic Upright Bass"),
+            (4, 116, 54, 46,  0,  94, "Trong Hogor Taiko"),
+            (7, 117, 74, 40,  0,  78, "Trong Tay Nguyen Tom"),
+            (10, 115, 86, 30, 0,  62, "Go Tre Woodblock"),
+            (9, 0,   64, 26,  0,  46, "Soft Shaker Only"),
+        ]
+        harmony_specs = [
+            (5, 12,  34, 58, 16, 104, "T'rung Tram 12"),
+            (0, 46,  90, 56, 14,  92, "Dan Goong 46"),
+            (11, 108, 48, 62, 18, 102, "Dan Da 108"),
+            (1, 110, 76, 54, 16,  82, "Dan K'ni 110"),
+            (3, 49,  42, 80, 30,  64, "Slow Strings 49"),
+        ]
+        lead_specs = [
+            (6, 75,  68, 76, 20, 104, "Sao Dinh Nam 75"),
+            (8, 110, 56, 72, 18,  84, "Dan K'ni 110 Lead"),
+        ]
+    elif pitch_range >= 14 or note_density >= 6.5:
+        ensemble_id = "TAY_NGUYEN_HUNG_TRANG_DAI_NGAN"
+        ensemble_name = "Tay Nguyen Hung Trang Dai Ngan"
+        rhythm_specs = [
+            (2, 32,  64, 18,  8,  98, "Acoustic Upright Bass"),
+            (4, 116, 52, 42,  0, 116, "Trong Hogor Doi 116"),
+            (7, 117, 76, 38,  0, 100, "Trong Hogor Doi 117"),
+            (10, 115, 86, 28, 0,  78, "Go Tre Woodblock"),
+            (9, 0,   64, 24,  0,  58, "Soft Shaker Only"),
+        ]
+        harmony_specs = [
+            (5, 12,  32, 54, 16, 112, "T'rung Doi 12"),
+            (0, 13,  92, 50, 14,  92, "T'rung Doi 13"),
+            (11, 108, 48, 58, 18, 100, "Dan Da 108"),
+            (1, 60,  76, 52, 16,  86, "French Horn Diu 60"),
+            (3, 48,  42, 74, 28,  68, "Strings 48"),
+        ]
+        lead_specs = [
+            (6, 75,  68, 72, 20, 106, "Sao Dinh Nam 75"),
+            (8, 77,  56, 70, 18,  90, "Sao Dai Ngan 77"),
+        ]
+    elif (not is_minor) and bpm >= 84:
+        ensemble_id = "TAY_NGUYEN_LE_HOI_HANH_KHUC"
+        ensemble_name = "Tay Nguyen Le Hoi Hanh Khuc"
+        rhythm_specs = [
+            (2, 32,  64, 18,  8,  98, "Acoustic Upright Bass"),
+            (4, 116, 54, 38,  0, 116, "Trong Hogor 116"),
+            (7, 117, 74, 34,  0,  98, "Trong Tay Nguyen Tom"),
+            (10, 115, 86, 26, 0,  86, "Go Tre 115"),
+            (9, 0,   64, 22,  0,  62, "Soft Shaker Only"),
+        ]
+        harmony_specs = [
+            (5, 12,  34, 52, 16, 114, "T'rung Chinh 12"),
+            (0, 13,  90, 48, 12,  90, "T'rung Cao 13"),
+            (11, 108, 48, 56, 18, 98, "K'rong Put 108"),
+            (1, 24,  76, 46, 16,  82, "Guitar 24"),
+            (3, 49,  42, 72, 26,  52, "Soft Ambient Pad"),
+        ]
+        lead_specs = [
+            (6, 75,  68, 70, 20, 106, "Sao Dinh Nam 75"),
+            (8, 73,  56, 68, 18,  88, "Sao Truc 73"),
+        ]
+    elif is_minor and bpm > 78:
+        ensemble_id = "TAY_NGUYEN_MOC_ACOUSTIC"
+        ensemble_name = "Tay Nguyen Moc Acoustic"
+        rhythm_specs = [
+            (2, 32,  64, 18,  8,  94, "Acoustic Upright Bass"),
+            (4, 116, 54, 38,  0, 104, "Trong Hogor Taiko"),
+            (7, 117, 74, 34,  0,  88, "Trong Tay Nguyen Tom"),
+            (10, 115, 86, 26, 0,  76, "Go Tre Woodblock"),
+            (9, 0,   64, 24,  0,  56, "Soft Shaker Only"),
+        ]
+        harmony_specs = [
+            (5, 12,  34, 52, 14, 106, "T'rung Moc 12"),
+            (0, 107, 90, 52, 14,  94, "Dan Goong Moc 107"),
+            (11, 108, 48, 56, 16, 94, "Dan Da 108"),
+            (1, 25,  76, 44, 12,  88, "Guitar Day Thep 25"),
+            (3, 49,  42, 70, 24,  48, "Soft Ambient Pad"),
+        ]
+        lead_specs = [
+            (6, 73,  68, 68, 18, 104, "Sao Truc 73"),
+            (8, 72,  56, 66, 18,  88, "Sao Dinh Tut 72"),
+        ]
+    else:
+        ensemble_id = "TAY_NGUYEN_THANH_CA_HOP_XUONG"
+        ensemble_name = "Tay Nguyen Thanh Ca Hop Xuong"
+        rhythm_specs = [
+            (2, 32,  64, 18,  8,  92, "Acoustic Upright Bass"),
+            (4, 116, 54, 42,  0, 100, "Trong Hogor Taiko"),
+            (7, 117, 74, 38,  0,  84, "Trong Tay Nguyen Tom"),
+            (10, 115, 86, 28, 0,  68, "Go Tre Woodblock"),
+            (9, 0,   64, 24,  0,  50, "Soft Shaker Only"),
+        ]
+        harmony_specs = [
+            (5, 12,  34, 54, 16, 104, "T'rung 12"),
+            (0, 0,   88, 50, 12,  86, "Piano 0"),
+            (11, 108, 48, 58, 18, 96, "Dan Da 108"),
+            (1, 24,  76, 46, 16,  80, "Guitar 24"),
+            (3, 52,  42, 78, 30,  68, "Choir Aahs 52"),
+        ]
+        lead_specs = [
+            (6, 73,  68, 72, 20, 102, "Sao Truc 73"),
+            (8, 75,  56, 70, 18,  88, "Sao Dinh Nam 75"),
+        ]
+
+    all_specs = rhythm_specs + harmony_specs + lead_specs
+    return {
+        "ensemble_id": ensemble_id,
+        "ensemble_name": ensemble_name,
+        "analysis_features": analysis_features,
+        "rhythm_specs": rhythm_specs,
+        "harmony_specs": harmony_specs,
+        "lead_specs": lead_specs,
+        "instruments_used": [f"{name} (GM {gm})" for _, gm, _, _, _, _, name in all_specs],
+    }
+
+
+def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0, force_passes: int = 0, arrangement: str = "AUTO_FROM_MUSICXML", title: str = ""):
     rng = random.Random(20261225)
     tpq = 480
     bpm = score_data["bpm"]
@@ -344,26 +522,10 @@ def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0, force_p
                 break
             passes += 1
 
-    # Central Highlands Primary V3 (MuseScore_General.sf3)
-    # Channels: (ch, gm_program, pan, reverb, chorus, volume, name)
-    rhythm_specs = [
-        (2, 32,  64, 18,  8,  96, "Acoustic Upright Bass"),
-        (4, 116, 54, 40,  0, 112, "Trong Hogor Taiko"),
-        (7, 117, 74, 36,  0,  94, "Trong Tay Nguyen Tom"),
-        (10, 115, 86, 28, 0,  76, "Go Tre Woodblock"),
-        (9, 0,   64, 24,  0,  58, "Soft Shaker Only"),
-    ]
-    harmony_specs = [
-        (5, 12,  34, 54, 16, 112, "Dan T'rung Chinh Marimba"),
-        (0, 13,  90, 48, 12,  82, "Dan T'rung Cao Xylophone"),
-        (11, 108, 48, 58, 18, 96, "Dan Da Krong Put Kalimba"),
-        (1, 24,  76, 46, 16,  78, "Nylon Acoustic Guitar"),
-        (3, 49,  42, 76, 30,  54, "Soft Ambient Pad"),
-    ]
-    lead_specs = [
-        (6, 75,  68, 72, 20, 104, "Sao Dinh Nam Pan Flute"),
-        (8, 73,  56, 68, 18,  86, "Sao Truc Bamboo Flute"),
-    ]
+    ensemble_info = select_tay_nguyen_ensemble(score_data, title=title)
+    rhythm_specs = ensemble_info["rhythm_specs"]
+    harmony_specs = ensemble_info["harmony_specs"]
+    lead_specs = ensemble_info["lead_specs"]
 
     all_specs = rhythm_specs + harmony_specs + lead_specs
     ev = {ch: [] for ch, *_ in all_specs}
@@ -524,7 +686,7 @@ def build_pro_stems(score_data, out_dir: Path, min_seconds: float = 0.0, force_p
     save_stem_midi(m_lead, bpm, score_data["time_signature"], tpq, lead_specs, ev)
     synthesize_bronze_gong_stem(gong_hits, total_duration_sec, w_gong)
 
-    return total_duration_sec, vocal_passes_timeline, (m_rhythm, m_harmony, m_lead, w_gong)
+    return total_duration_sec, vocal_passes_timeline, (m_rhythm, m_harmony, m_lead, w_gong), ensemble_info
 
 
 def render_and_master_stems(sf_path: str, stem_files, out_dir: Path, master_m4a: Path):
@@ -753,7 +915,7 @@ def main():
     mxl_files = run_audiveris_omr(pngs, out_dir)
     score_data = extract_score_timeline(mxl_files, bpm_override=args.bpm)
 
-    total_sec, vocal_passes, stem_files = build_pro_stems(score_data, out_dir, min_seconds=args.min_sec)
+    total_sec, vocal_passes, stem_files, ensemble_info = build_pro_stems(score_data, out_dir, min_seconds=args.min_sec, title=args.title)
     master_m4a = out_dir / "karaoke_master_48k.m4a"
     render_and_master_stems(sf_path, stem_files, out_dir, master_m4a)
 
@@ -765,7 +927,11 @@ def main():
     timed_json = build_exact_karaoke_ass(args.title, score_data["bpm"], vocal_passes, lyrics_lines, ass_path, total_duration_sec=total_sec, stanzas=stanzas)
 
     manifest = {
-        "engine": "kch_pdf_to_karaoke_omr_pro_v2",
+        "engine": "kch_pdf_to_karaoke_omr_pro_v9_adaptive",
+        "ensemble_id": ensemble_info["ensemble_id"],
+        "ensemble_name": ensemble_info["ensemble_name"],
+        "analysis_features": ensemble_info["analysis_features"],
+        "instruments_used": ensemble_info["instruments_used"],
         "soundfont": sf_path,
         "title": args.title,
         "source_pdf": str(Path(args.pdf).resolve()),
@@ -781,7 +947,7 @@ def main():
     }
     manifest_path = out_dir / "karaoke_omr_manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"DONE_OMR_PRO_V2: {manifest_path} | sf={os.path.basename(sf_path)} | key={score_data['key']} | ts={score_data['time_signature']} | bpm={score_data['bpm']} | dur={total_sec}s")
+    print(f"DONE_OMR_PRO_V9: {manifest_path} | sf={os.path.basename(sf_path)} | ensemble={ensemble_info['ensemble_id']} | key={score_data['key']} | ts={score_data['time_signature']} | bpm={score_data['bpm']} | dur={total_sec}s")
 
 
 if __name__ == "__main__":
