@@ -48,10 +48,12 @@ jobs:
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
           KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
           INPUT_KY: ${{ github.event.inputs.ky || '0' }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
           pip install --cache-dir ~/.cache/pip -q google-api-python-client google-auth
           python3 - << 'PYEOF'
-          import base64, datetime, gzip, io, json, os
+          import base64, datetime, gzip, io, json, os, time
           from google.oauth2.credentials import Credentials
           from google.auth.transport.requests import Request
           from googleapiclient.discovery import build
@@ -89,6 +91,14 @@ jobs:
               )
               drv.files().update(fileId=LIVE_PROGRESS_ID, media_body=media, fields="id").execute()
 
+          def read_live_progress(drv):
+              try:
+                  raw = drv.files().get_media(fileId=LIVE_PROGRESS_ID).execute().decode("utf-8", errors="ignore")
+                  data = json.loads(raw)
+                  return data if isinstance(data, dict) else {}
+              except Exception:
+                  return {}
+
           input_ky = os.environ.get("INPUT_KY", "0").strip()
           tok_info = load_tok()
           if not tok_info:
@@ -117,7 +127,7 @@ jobs:
 
           q = f"'{QUEUE_FOLDER}' in parents and (name contains 'RENDER_NOW_' or name contains 'KARAOKE_') and name contains '.json' and trashed = false"
           res = drv.files().list(q=q, orderBy="modifiedTime desc", pageSize=15, fields="files(id,name,modifiedTime)").execute()
-          files = [f for f in res.get("files", []) if not f["name"].startswith(("DONE_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
+          files = [f for f in res.get("files", []) if not f["name"].startswith(("DONE_", "RUNNING_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
 
           chosen = None
           chosen_data = None
@@ -143,15 +153,23 @@ jobs:
                       break
 
           if chosen and chosen_data:
+              orig_name = chosen["name"]
+              try:
+                  drv.files().update(fileId=chosen["id"], body={"name": f"RUNNING_{orig_name}"}).execute()
+                  print(f"[AUTO-QUEUE] Locked queue file: RUNNING_{orig_name}")
+              except Exception as exc:
+                  print(f"[AUTO-QUEUE] Lock rename warning: {exc}")
+
               ep = chosen_data.get("episode", {}) if isinstance(chosen_data.get("episode"), dict) else {}
-              mode_str = str(chosen_data.get("mode") or chosen_data.get("content_type") or chosen["name"]).upper()
+              mode_str = str(chosen_data.get("mode") or chosen_data.get("content_type") or orig_name).upper()
               is_k = ("KARAOKE" in mode_str)
               is_rn = (not is_k) and (
                   bool(chosen_data.get("is_render_now"))
                   or ("RENDER_NOW" in str(chosen_data.get("episode") or "").upper())
                   or ("RENDER_NOW" in str(chosen_data.get("content_type") or "").upper())
-                  or (chosen["name"].startswith("RENDER_NOW_") and not ep.get("number") and not chosen_data.get("ky"))
+                  or (orig_name.startswith("RENDER_NOW_") and not ep.get("number") and not chosen_data.get("ky"))
               )
+              stream_kind = "render_now" if (is_rn or orig_name.startswith("RENDER_NOW_")) else "schedule"
               ky_num = str(ep.get("number") or chosen_data.get("episode_number") or chosen_data.get("ky") or ("" if is_rn else input_ky) or "0")
               ky_int = int(ky_num) if ky_num.isdigit() else 0
               if is_k:
@@ -163,7 +181,7 @@ jobs:
                   book_title = "Karaoke Thánh Ca K'Ho — KONCAUHE"
                   cat_label = "KARAOKE"
               elif is_rn:
-                  ep_title = chosen_data.get("title") or ep.get("full_title") or ep.get("chapter_title") or chosen["name"]
+                  ep_title = chosen_data.get("title") or ep.get("full_title") or ep.get("chapter_title") or orig_name
                   unit_label = ep_title
                   display_title = ep_title
                   next_code = ""
@@ -179,17 +197,76 @@ jobs:
                   book_obj = chosen_data.get("book") if isinstance(chosen_data.get("book"), dict) else {}
                   book_title = book_obj.get("title") or "Điều Cha Ông Không Thể Ngờ Tới"
                   cat_label = "AUDIOSTORY"
-              print(f"[AUTO-QUEUE] Found ready job: {chosen['name']} -> [{cat_label}] {display_title}")
+              print(f"[AUTO-QUEUE] Found ready job: {orig_name} -> [{cat_label}] {display_title} (stream={stream_kind})")
+              now_ts = time.time()
               now_vn = (datetime.datetime.utcnow() + datetime.timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S +07:00")
+              run_id_str = str(os.environ.get("GITHUB_RUN_ID") or "0")
+              run_num_int = int(os.environ.get("GITHUB_RUN_NUMBER") or 0)
+              existing_prog = read_live_progress(drv)
+              prev_jobs = existing_prog.get("parallel_jobs") if isinstance(existing_prog.get("parallel_jobs"), dict) else {}
+              cleaned = {}
+              for k, v in prev_jobs.items():
+                  if not isinstance(v, dict):
+                      continue
+                  j_ts = float(v.get("updated_at_ts") or v.get("started_at_ts") or 0)
+                  j_st = str(v.get("status") or "").upper()
+                  if j_st == "RUNNING" and (now_ts - j_ts) < 5400:
+                      cleaned[str(k)] = v
+                  elif j_st != "RUNNING" and (now_ts - j_ts) < 600:
+                      cleaned[str(k)] = v
+              cleaned[run_id_str] = {
+                  "run_id": run_id_str,
+                  "run_number": run_num_int,
+                  "status": "RUNNING",
+                  "stream": stream_kind,
+                  "is_render_now": (stream_kind == "render_now"),
+                  "mode": "RENDER_NOW" if stream_kind == "render_now" else "SCHEDULE",
+                  "category": cat_label,
+                  "title": display_title,
+                  "active_title": display_title,
+                  "render_now_title": display_title,
+                  "current_title": display_title,
+                  "work_title": display_title,
+                  "book_title": book_title,
+                  "unit_label": unit_label,
+                  "ky": ky_int,
+                  "stage": f"Đang ghép FFmpeg-Only 16:9 & 9:16 {unit_label}...",
+                  "overall_percent": 60,
+                  "percent": 60,
+                  "updated_at_vn": now_vn,
+                  "updated_at_ts": now_ts,
+              }
+              running_list = [v for v in cleaned.values() if isinstance(v, dict) and str(v.get("status") or "").upper() == "RUNNING"]
               prog = {
-                  "schema_version": "KONCAUHE_LIVE_PIPELINE_PROGRESS_V1",
+                  "schema_version": "KONCAUHE_LIVE_PIPELINE_PROGRESS_V2",
+                  "active": True,
+                  "mode": "RENDER_NOW" if stream_kind == "render_now" else "SCHEDULE",
+                  "status": "RUNNING",
+                  "title": display_title,
+                  "active_title": display_title,
+                  "render_now_title": display_title,
+                  "current_title": display_title,
+                  "work_title": display_title,
+                  "book_title": book_title,
+                  "run_number": run_num_int,
+                  "run_id": run_id_str,
+                  "stage": f"Đang ghép FFmpeg-Only 16:9 & 9:16 {unit_label}...",
                   "updated_at_vn": now_vn,
                   "overall_percent": 60,
+                  "percent": 60,
+                  "gemini_percent": 100,
+                  "drive_percent": 100,
+                  "github_percent": 30,
+                  "mxh_percent": 0,
+                  "active_parallel_count": len(running_list),
+                  "parallel_jobs": cleaned,
                   "active_job": {
                       "book": book_title,
                       "ky": ky_int,
                       "title": display_title,
                       "category": cat_label,
+                      "stream": stream_kind,
+                      "is_render_now": (stream_kind == "render_now"),
                       "engine_mode": "KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1"
                   },
                   "next_job": {
@@ -210,11 +287,15 @@ jobs:
                   "has_job": "true",
                   "ky": ky_num,
                   "queue_file_id": chosen["id"],
-                  "queue_file_name": chosen["name"],
+                  "queue_file_name": orig_name,
                   "book_title": book_title,
                   "ep_title": ep_title,
                   "next_code": next_code,
-                  "next_title": next_title
+                  "next_title": next_title,
+                  "unit_label": unit_label,
+                  "display_title": display_title,
+                  "cat_label": cat_label,
+                  "stream_kind": stream_kind
               })
           elif input_ky and input_ky != "0":
               print(f"[AUTO-QUEUE] Manual dispatch for ky={input_ky}.")
@@ -283,7 +364,7 @@ jobs:
         run: |
           python3 github_drive_to_social.py
       - name: Mark Queue Done & Sync Live 4-Stage Progress (100%)
-        if: success() && steps.queue.outputs.has_job == 'true'
+        if: always() && steps.queue.outputs.has_job == 'true'
         env:
           GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON || secrets.GDRIVE_TOKEN_JSON }}
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
@@ -295,9 +376,16 @@ jobs:
           EP_TITLE: ${{ steps.queue.outputs.ep_title }}
           NEXT_CODE: ${{ steps.queue.outputs.next_code }}
           NEXT_TITLE: ${{ steps.queue.outputs.next_title }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          JOB_STATUS: ${{ job.status }}
+          UNIT_LABEL: ${{ steps.queue.outputs.unit_label }}
+          DISPLAY_TITLE: ${{ steps.queue.outputs.display_title }}
+          CAT_LABEL: ${{ steps.queue.outputs.cat_label }}
+          STREAM_KIND: ${{ steps.queue.outputs.stream_kind }}
         run: |
           python3 - << 'PYEOF'
-          import base64, datetime, gzip, io, json, os
+          import base64, datetime, gzip, io, json, os, time
           from google.oauth2.credentials import Credentials
           from google.auth.transport.requests import Request
           from googleapiclient.discovery import build
@@ -325,45 +413,178 @@ jobs:
               creds.refresh(Request())
           drv = build("drive", "v3", credentials=creds, cache_discovery=False)
 
+          job_status = str(os.environ.get("JOB_STATUS") or "").strip().lower()
+          job_ok = (job_status == "success")
           qfid = os.environ.get("QUEUE_FILE_ID", "").strip()
           qfname = os.environ.get("QUEUE_FILE_NAME", "").strip()
-          if qfid and qfname and not qfname.startswith("DONE_"):
-              drv.files().update(fileId=qfid, body={"name": f"DONE_{qfname}"}).execute()
-              print(f"[AUTO-QUEUE] Marked completed on Drive: DONE_{qfname}")
+          if qfid and qfname:
+              if job_ok:
+                  if not qfname.startswith("DONE_"):
+                      drv.files().update(fileId=qfid, body={"name": f"DONE_{qfname}"}).execute()
+                      print(f"[AUTO-QUEUE] Marked completed on Drive: DONE_{qfname}")
+              else:
+                  try:
+                      drv.files().update(fileId=qfid, body={"name": qfname}).execute()
+                      print(f"[AUTO-QUEUE] Restored queue file name on failure: {qfname}")
+                  except Exception as exc:
+                      print(f"[AUTO-QUEUE] Failed restoring queue file name: {exc}")
 
           ky_num = int(os.environ.get("KY_NUM", "0") or "0")
-          book_title = os.environ.get("BOOK_TITLE") or "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện toàn niềm tin)"
+          book_title = os.environ.get("BOOK_TITLE") or "KONCAUHE Cloud Render"
           ep_title = os.environ.get("EP_TITLE") or f"Kỳ {ky_num}"
-          next_code = os.environ.get("NEXT_CODE") or f"Kỳ {ky_num+1:02d}"
-          next_title = os.environ.get("NEXT_TITLE") or "Kỳ tiếp theo"
+          next_code = os.environ.get("NEXT_CODE") or ""
+          next_title = os.environ.get("NEXT_TITLE") or ""
+          unit_label = os.environ.get("UNIT_LABEL") or ep_title
+          display_title = os.environ.get("DISPLAY_TITLE") or ep_title
+          cat_label = os.environ.get("CAT_LABEL") or "RENDER_NOW"
+          stream_kind = os.environ.get("STREAM_KIND") or "schedule"
+          run_id_str = str(os.environ.get("GITHUB_RUN_ID") or "0")
+          run_num_int = int(os.environ.get("GITHUB_RUN_NUMBER") or 0)
+          now_ts = time.time()
           now_vn = (datetime.datetime.utcnow() + datetime.timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S +07:00")
-          prog = {
-              "schema_version": "KONCAUHE_LIVE_PIPELINE_PROGRESS_V1",
+
+          try:
+              raw_prev = drv.files().get_media(fileId=LIVE_PROGRESS_ID).execute().decode("utf-8", errors="ignore")
+              existing_prog = json.loads(raw_prev)
+              if not isinstance(existing_prog, dict):
+                  existing_prog = {}
+          except Exception:
+              existing_prog = {}
+
+          prev_jobs = existing_prog.get("parallel_jobs") if isinstance(existing_prog.get("parallel_jobs"), dict) else {}
+          cleaned = {}
+          for k, v in prev_jobs.items():
+              if not isinstance(v, dict):
+                  continue
+              j_ts = float(v.get("updated_at_ts") or v.get("started_at_ts") or 0)
+              j_st = str(v.get("status") or "").upper()
+              if j_st == "RUNNING" and (now_ts - j_ts) < 5400:
+                  cleaned[str(k)] = v
+              elif j_st != "RUNNING" and (now_ts - j_ts) < 600:
+                  cleaned[str(k)] = v
+
+          cleaned[run_id_str] = {
+              "run_id": run_id_str,
+              "run_number": run_num_int,
+              "status": "COMPLETED" if job_ok else "FAILED",
+              "stream": stream_kind,
+              "is_render_now": (stream_kind == "render_now"),
+              "mode": "RENDER_NOW" if stream_kind == "render_now" else "SCHEDULE",
+              "category": cat_label,
+              "title": display_title,
+              "active_title": display_title,
+              "render_now_title": display_title,
+              "current_title": display_title,
+              "work_title": display_title,
+              "book_title": book_title,
+              "unit_label": unit_label,
+              "ky": ky_num,
+              "stage": f"Hoàn tất 100% {unit_label}." if job_ok else f"Lỗi khi xử lý {unit_label}.",
+              "overall_percent": 100 if job_ok else 0,
+              "percent": 100 if job_ok else 0,
               "updated_at_vn": now_vn,
-              "overall_percent": 100,
-              "active_job": {
-                  "book": book_title,
-                  "ky": ky_num,
-                  "title": f"Kỳ {ky_num}: {ep_title}",
-                  "category": "AUDIOSTORY",
-                  "engine_mode": "KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1"
-              },
-              "next_job": {
-                  "ky": ky_num + 1,
-                  "slot": "Auto",
-                  "title": f"{next_code}: {next_title}",
-                  "display": f"{next_code} · {next_title}"
-              },
-              "stages": {
-                  "gemini": {"label": "GEMINI", "state": "COMPLETED", "percent": 100, "detail": f"Hoàn tất tài nguyên Kỳ {ky_num}."},
-                  "drive": {"label": "GOOGLE DRIVE", "state": "COMPLETED", "percent": 100, "detail": f"Đã lưu đủ tài nguyên & 2 MP4 16:9 & 9:16 Kỳ {ky_num}."},
-                  "github": {"label": "GITHUB ACTIONS", "state": "COMPLETED", "percent": 100, "detail": f"Đã ghép xong Full HD 16:9 & 9:16 Kỳ {ky_num}."},
-                  "mxh": {"label": "MXH", "state": "COMPLETED", "percent": 100, "yt_done": True, "fb_done": True, "detail": "Đã xuất bản tự động lên đủ 6 đích (2 YouTube + 2 Facebook)."}
-              }
+              "updated_at_ts": now_ts,
           }
+
+          other_running = [v for k, v in cleaned.items() if str(k) != run_id_str and isinstance(v, dict) and str(v.get("status") or "").upper() == "RUNNING"]
+          if other_running:
+              cur = other_running[0]
+              cur_title = cur.get("title") or display_title
+              cur_book = cur.get("book_title") or book_title
+              cur_unit = cur.get("unit_label") or cur_title
+              cur_cat = cur.get("category") or cat_label
+              cur_stream = cur.get("stream") or "schedule"
+              cur_mode = cur.get("mode") or ("RENDER_NOW" if cur_stream == "render_now" else "SCHEDULE")
+              cur_stage = cur.get("stage") or f"Đang ghép FFmpeg-Only 16:9 & 9:16 {cur_unit}..."
+              prog = {
+                  "schema_version": "KONCAUHE_LIVE_PIPELINE_PROGRESS_V2",
+                  "active": True,
+                  "mode": cur_mode,
+                  "status": "RUNNING",
+                  "title": cur_title,
+                  "active_title": cur_title,
+                  "render_now_title": cur_title,
+                  "current_title": cur_title,
+                  "work_title": cur_title,
+                  "book_title": cur_book,
+                  "run_number": int(cur.get("run_number") or 0),
+                  "run_id": str(cur.get("run_id") or ""),
+                  "stage": cur_stage,
+                  "updated_at_vn": now_vn,
+                  "overall_percent": int(cur.get("overall_percent") or 60),
+                  "percent": int(cur.get("percent") or 60),
+                  "gemini_percent": 100,
+                  "drive_percent": 100,
+                  "github_percent": 30,
+                  "mxh_percent": 0,
+                  "active_parallel_count": len(other_running),
+                  "parallel_jobs": cleaned,
+                  "active_job": {
+                      "book": cur_book,
+                      "ky": int(cur.get("ky") or 0),
+                      "title": cur_title,
+                      "category": cur_cat,
+                      "stream": cur_stream,
+                      "is_render_now": (cur_stream == "render_now"),
+                      "engine_mode": "KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1"
+                  },
+                  "next_job": existing_prog.get("next_job") or {"ky": 0, "slot": "Auto", "title": "", "display": ""},
+                  "stages": {
+                      "gemini": {"label": "GEMINI", "state": "COMPLETED", "percent": 100, "detail": f"Hoàn tất tài nguyên {cur_unit}."},
+                      "drive": {"label": "GOOGLE DRIVE", "state": "COMPLETED", "percent": 100, "detail": f"Đã lưu đủ tài nguyên & lệnh {cur_unit}."},
+                      "github": {"label": "GITHUB ACTIONS", "state": "RUNNING", "percent": 30, "detail": cur_stage},
+                      "mxh": {"label": "MXH", "state": "PENDING", "percent": 0, "yt_done": False, "fb_done": False, "detail": "Chờ ghép xong để tự động xuất bản 6 đích."}
+                  }
+              }
+          else:
+              prog = {
+                  "schema_version": "KONCAUHE_LIVE_PIPELINE_PROGRESS_V2",
+                  "active": False,
+                  "mode": "RENDER_NOW" if stream_kind == "render_now" else "SCHEDULE",
+                  "status": "IDLE" if job_ok else "FAILED",
+                  "title": display_title,
+                  "active_title": display_title,
+                  "render_now_title": display_title,
+                  "current_title": display_title,
+                  "work_title": display_title,
+                  "book_title": book_title,
+                  "run_number": run_num_int,
+                  "run_id": run_id_str,
+                  "stage": f"Hoàn tất 100% {unit_label}." if job_ok else f"Lỗi khi xử lý {unit_label}.",
+                  "updated_at_vn": now_vn,
+                  "overall_percent": 100 if job_ok else 0,
+                  "percent": 100 if job_ok else 0,
+                  "gemini_percent": 100,
+                  "drive_percent": 100,
+                  "github_percent": 100 if job_ok else 0,
+                  "mxh_percent": 100 if job_ok else 0,
+                  "active_parallel_count": 0,
+                  "parallel_jobs": cleaned,
+                  "active_job": {
+                      "book": book_title,
+                      "ky": ky_num,
+                      "title": display_title,
+                      "category": cat_label,
+                      "stream": stream_kind,
+                      "is_render_now": (stream_kind == "render_now"),
+                      "engine_mode": "KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1"
+                  },
+                  "next_job": {
+                      "ky": (0 if stream_kind == "render_now" else ky_num + 1),
+                      "slot": "Auto",
+                      "title": (f"{next_code}: {next_title}" if next_code else ""),
+                      "display": (f"{next_code} · {next_title}" if next_code else "")
+                  },
+                  "stages": {
+                      "gemini": {"label": "GEMINI", "state": "COMPLETED", "percent": 100, "detail": f"Hoàn tất tài nguyên {unit_label}."},
+                      "drive": {"label": "GOOGLE DRIVE", "state": "COMPLETED", "percent": 100, "detail": f"Đã lưu đủ tài nguyên & 2 MP4 16:9 & 9:16 {unit_label}."},
+                      "github": {"label": "GITHUB ACTIONS", "state": "COMPLETED" if job_ok else "FAILED", "percent": 100 if job_ok else 0, "detail": f"Đã ghép xong Full HD 16:9 & 9:16 {unit_label}." if job_ok else f"Lỗi khi render {unit_label}."},
+                      "mxh": {"label": "MXH", "state": "COMPLETED" if job_ok else "PENDING", "percent": 100 if job_ok else 0, "yt_done": job_ok, "fb_done": job_ok, "detail": "Đã xuất bản tự động lên đủ 6 đích (2 YouTube + 2 Facebook)." if job_ok else "Chưa hoàn tất xuất bản do lỗi render."}
+                  }
+              }
           media = MediaIoBaseUpload(io.BytesIO(json.dumps(prog, ensure_ascii=False, indent=2).encode("utf-8")), mimetype="application/json")
           drv.files().update(fileId=LIVE_PROGRESS_ID, media_body=media, fields="id").execute()
-          print(f"[AUTO-QUEUE] Updated pinned LIVE_PROGRESS_ID to 100% COMPLETED for Kỳ {ky_num}")
+          print(f"[AUTO-QUEUE] Updated pinned LIVE_PROGRESS_ID (status={prog['status']}, active={prog['active']}, parallel={prog['active_parallel_count']}) for {display_title}")
           PYEOF
 
       - name: 3-Tier Post-Publish Purge (Keep Post IDs Only)
