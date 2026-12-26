@@ -935,6 +935,10 @@ def main():
             return f"{hh}:{mm:02d}:{ss:05.2f}"
         def _build_karaoke_mp4(out_path, w, h, img_key):
             import re as _re_k
+            _ac = _draft_data.get("audio_config") or {}
+            _sf = str(_ac.get("soundfont") or "").lower()
+            if "fluidr3" in _sf or "musescore" not in _sf or not _ac.get("omr_musicxml_verified"):
+                raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke bat buoc dung Audiveris OMR MusicXML (.mxl) + MuseScore_General.sf3, cam MIDI thu cong FluidR3_GM.sf2!")
             _ass_p = os.path.join(_scene_dir, f"karaoke_{w}x{h}.ass")
             _is_land = (w >= h)
             _fs = 54 if _is_land else 44
@@ -1058,7 +1062,7 @@ def main():
             _lg_rx = 85 if _is_land else 65
             if logo and os.path.exists(logo):
                 _fc = (
-                    f"[0:v]drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}'[vsub];"
+                    f"[0:v]ass='{_ass_esc}'[vsub];"
                     f"[2:v]scale={_lg_s}:{_lg_s},format=rgba,split[lg_rgb][lg_a];"
                     f"[lg_rgb]eq=brightness='0.18*sin(2*PI*t/1.4)':saturation='1.0+0.25*sin(2*PI*t/1.4)':eval=frame,format=rgba[lg_p];"
                     f"[lg_a]alphaextract[lg_mask];"
@@ -1067,7 +1071,7 @@ def main():
                 )
                 subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             else:
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"drawbox=x=0:y={_box_y}:w=iw:h={_box_h}:color=black@0.44:t=fill,ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             print(f"[KARAOKE OK] Built {out_path} ({w}x{h}) — Modern 2-Line A/B + Pulsing Logo", flush=True)
         def _wrap_shared_io(body_mp4, intro_p, outro_p, w, h):
             parts = [x for x in (intro_p, body_mp4, outro_p) if x and os.path.exists(str(x))]
