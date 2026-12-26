@@ -645,6 +645,25 @@ def _kch_abort_if_stem_already_published(drive, candidate_names):
 # === END KCH_RENDER_STEM_LOCK_V1 ===
 
 def main():
+    def _kch_dl_prebuilt(drv_svc, fid, dest_path):
+        fid = str(fid or "").strip()
+        if not fid:
+            return False
+        try:
+            import io as _io_mod
+            from googleapiclient.http import MediaIoBaseDownload as _MIDL
+            req = drv_svc.files().get_media(fileId=fid)
+            with _io_mod.FileIO(str(dest_path), "wb") as fh:
+                dl = _MIDL(fh, req)
+                done = False
+                while not done:
+                    _, done = dl.next_chunk()
+            return os.path.exists(str(dest_path)) and os.path.getsize(str(dest_path)) > 1000
+        except Exception as _ex_dl:
+            print(f"[PREBUILT-DL WARN] fid={fid}: {_ex_dl}")
+            return False
+
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--book-id", default="")
     ap.add_argument("--ky", type=int, default=0, help="0 = tu dong lay Ky tiep theo trong data/progress.json")
@@ -910,24 +929,6 @@ def main():
     _ok_img_9 = 0
 
     # KCH_GEMINI_PREBUILT_FFMPEG_ONLY_V1
-    def _kch_dl_prebuilt(drv_svc, fid, dest_path):
-        fid = str(fid or "").strip()
-        if not fid:
-            return False
-        try:
-            import io as _io_mod
-            from googleapiclient.http import MediaIoBaseDownload as _MIDL
-            req = drv_svc.files().get_media(fileId=fid)
-            with _io_mod.FileIO(str(dest_path), "wb") as fh:
-                dl = _MIDL(fh, req)
-                done = False
-                while not done:
-                    _, done = dl.next_chunk()
-            return os.path.exists(str(dest_path)) and os.path.getsize(str(dest_path)) > 1000
-        except Exception as _ex_dl:
-            print(f"[PREBUILT-DL WARN] fid={fid}: {_ex_dl}")
-            return False
-
     _is_true_karaoke = isinstance(_draft_data, dict) and ("KARAOKE" in str(_draft_data.get("mode") or _draft_data.get("content_type") or "").upper() or (isinstance(_draft_data.get("karaoke_lyrics_timed"), list) and len(_draft_data.get("karaoke_lyrics_timed")) > 0))
     _has_prebuilt_mix = isinstance(_draft_data, dict) and isinstance(_draft_data.get("audio_config"), dict) and bool(str(_draft_data["audio_config"].get("bgm_karaoke_drive_id") or "").strip())
     _is_karaoke_pkg = _is_true_karaoke or _has_prebuilt_mix
