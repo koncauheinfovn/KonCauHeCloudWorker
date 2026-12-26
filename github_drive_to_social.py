@@ -1072,12 +1072,13 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
     if cache is None:
         cache = {}
     if "playlists" not in cache:
-        cache["playlists"] = {}
+        cache["playlists"] = {} 
+        list_ok = True
         try:
             page_token = None
             while True:
                 req = yt.playlists().list(
-                    part="snippet,status",
+                    part="snippet,status,contentDetails",
                     mine=True,
                     maxResults=50,
                     pageToken=page_token,
@@ -1086,19 +1087,26 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
                 for it in resp.get("items", []):
                     sn = it.get("snippet", {})
                     t = sn.get("title", "")
-                    k = _kch_norm_key(t)
-                    if k and k not in cache["playlists"]:
+                    k = _kch_norm_key(t) 
+                    item_count = int((it.get("contentDetails") or {}).get("itemCount") or 0)
+                    prev = cache["playlists"].get(k)
+                  #   if k and k not in cache["playlists"]: 
+                    if k and (prev is None or item_count > prev.get("itemCount", 0)):
                         cache["playlists"][k] = {
                             "id": it["id"],
                             "title": t,
                             "desc": sn.get("description", ""),
-                            "privacy": it.get("status", {}).get("privacyStatus", "public"),
+                            "privacy": it.get("status", {}).get("privacyStatus", "public"), 
+                            "itemCount": item_count,
                         }
                 page_token = resp.get("nextPageToken")
                 if not page_token:
                     break
-        except Exception as e:
-            print(f"[WARN] Could not list YouTube playlists: {e}")
+        except Exception as e: 
+            list_ok = False
+            cache.pop("playlists", None)
+            print(f"[WARN] Could not list YouTube playlists: {e}") 
+            return "", pl_title
 
     found_key = None
     for k in alias_keys:
