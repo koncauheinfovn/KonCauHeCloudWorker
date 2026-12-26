@@ -125,7 +125,11 @@ def main():
             cmd.extend(["--stanzas-json", _st_p])
         if job.get("arrangement"):
             cmd.extend(["--arrangement", str(job["arrangement"])])
-        res = subprocess.run(cmd, timeout=300)
+        if job.get("tones"):
+            cmd.extend(["--tones", str(job["tones"])])
+        if job.get("transpose") is not None:
+            cmd.extend(["--transpose", str(job["transpose"])])
+        res = subprocess.run(cmd, timeout=600)
         if res.returncode != 0:
             print(f"JOB_FAILED: {jname} rc={res.returncode}", flush=True)
             continue
@@ -133,6 +137,9 @@ def main():
         out_folder = job["output_folder_id"]
         prefix = job.get("output_prefix") or jpath.stem
         upload_file(svc, out_dir / "karaoke_master_48k.m4a", out_folder, f"{prefix}_48k.m4a", "audio/mp4")
+        for extra_m4a in sorted(out_dir.glob("karaoke_master_48k_*.m4a")):
+            tone_suffix = extra_m4a.name.replace("karaoke_master_48k_", "")
+            upload_file(svc, extra_m4a, out_folder, f"{prefix}_48k_{tone_suffix}", "audio/mp4")
         upload_file(svc, out_dir / "karaoke_synced.ass", out_folder, f"{prefix}.ass", "text/plain")
         upload_file(svc, out_dir / "karaoke_omr_manifest.json", out_folder, f"{prefix}_manifest.json", "application/json")
         for mxl in sorted((out_dir / "02_omr_musicxml").glob("*.mxl")):
