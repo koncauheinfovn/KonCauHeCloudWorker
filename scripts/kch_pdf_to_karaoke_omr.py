@@ -142,7 +142,7 @@ def extract_score_timeline(mxl_files, bpm_override=None):
                 if mm_list and mm_list[0].number:
                     detected_bpm = float(mm_list[0].number)
 
-          if score.parts:
+        if score.parts:
             best_part = score.parts[0]
             best_lyric_cnt = -1
             for p_cand in score.parts:
@@ -620,7 +620,7 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
             dialogues.append(f"Dialogue: 0,{fmt_ass_time(ds)},{fmt_ass_time(de)},Karaoke,,0,0,0,,{txt}")
             timed_json.append({"type": "countdown", "pass_idx": p_idx, "dots": dots, "preview": preview_line, "start": round(ds, 3), "end": round(de, 3), "text": txt})
 
-          def _split_kho_syllables(line_text: str):
+        def _split_kho_syllables(line_text: str):
             out = []
             for tok in str(line_text).strip().split():
                 if "-" in tok and len(tok) > 1 and not tok.startswith("-") and not tok.endswith("-"):
