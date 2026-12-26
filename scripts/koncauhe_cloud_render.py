@@ -1127,7 +1127,7 @@ def main():
             _lg_rx = 85 if _is_land else 65
             if logo and os.path.exists(logo):
                 _fc = (
-                    (f"[0:v]ass='{_ass_esc}'[vsub];" if include_lyrics else "[0:v]null[vsub];")
+                    (f"[0:v]ass='{_ass_esc}'[vsub];" if include_lyrics else "[0:v]null[vsub];") +
                     f"[2:v]scale={_lg_s}:{_lg_s},format=rgba,split[lg_rgb][lg_a];"
                     f"[lg_rgb]eq=brightness='0.18*sin(2*PI*t/1.4)':saturation='1.0+0.25*sin(2*PI*t/1.4)':eval=frame,format=rgba[lg_p];"
                     f"[lg_a]alphaextract[lg_mask];"
