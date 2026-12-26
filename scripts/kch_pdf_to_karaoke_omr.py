@@ -137,6 +137,7 @@ def extract_score_timeline(mxl_files, bpm_override=None):
     beats_per_bar = 2.0
     running_beat_offset = 0.0
     key_obj = m21_key.Key("C")
+    raw_key_changes = []
 
     for idx, mxl in enumerate(mxl_files):
         score = converter.parse(str(mxl))
@@ -169,6 +170,12 @@ def extract_score_timeline(mxl_files, bpm_override=None):
         else:
             part = score
         flat_part = part.flatten()
+        for ks in flat_part.getElementsByClass((m21_key.Key, m21_key.KeySignature)):
+            try:
+                k_local = ks if isinstance(ks, m21_key.Key) else ks.asKey(mode=key_obj.mode)
+                raw_key_changes.append((round(running_beat_offset + float(ks.offset), 4), k_local))
+            except Exception:
+                pass
         page_end_beat = 0.0
         part_notes = []
         for el in flat_part.notes:
@@ -223,6 +230,30 @@ def extract_score_timeline(mxl_files, bpm_override=None):
     total_beats = max(n["start_beat"] + n["dur_beat"] for n in all_notes)
     total_bars = max(1, int(math.ceil(total_beats / beats_per_bar)))
 
+    raw_key_changes.sort(key=lambda x: x[0])
+    key_segments = []
+    for k_beat, k_cand in raw_key_changes:
+        k_bar = max(0, int(round(k_beat / beats_per_bar)))
+        k_label = f"{k_cand.tonic.name} {'Major' if k_cand.mode == 'major' else 'Minor'}"
+        if not key_segments or key_segments[-1]["key"] != k_label:
+            if key_segments and key_segments[-1]["start_bar"] == k_bar:
+                key_segments[-1] = {"start_bar": k_bar, "key": k_label, "_obj": k_cand}
+            else:
+                key_segments.append({"start_bar": k_bar, "key": k_label, "_obj": k_cand})
+    if not key_segments:
+        key_segments = [{"start_bar": 0, "key": detected_key, "_obj": key_obj}]
+    elif key_segments[0]["start_bar"] > 0:
+        key_segments.insert(0, {"start_bar": 0, "key": detected_key, "_obj": key_obj})
+
+    def _key_for_bar(b_idx):
+        cur = key_segments[0]
+        for seg in key_segments:
+            if seg["start_bar"] <= b_idx:
+                cur = seg
+            else:
+                break
+        return cur["_obj"], cur["key"]
+
     tonic_pc = key_obj.tonic.pitchClass
     if key_obj.mode == "major":
         triads = [(0, [0, 4, 7]), (2, [2, 5, 9]), (4, [4, 7, 11]), (5, [5, 9, 0]), (7, [7, 11, 2]), (9, [9, 0, 4])]
@@ -234,6 +265,12 @@ def extract_score_timeline(mxl_files, bpm_override=None):
     for b in range(total_bars):
         b_start = b * beats_per_bar
         b_end = (b + 1) * beats_per_bar
+        k_cur, k_cur_label = _key_for_bar(b)
+        tonic_pc = k_cur.tonic.pitchClass
+        if k_cur.mode == "major":
+            triads = [(0, [0, 4, 7]), (2, [2, 5, 9]), (4, [4, 7, 11]), (5, [5, 9, 0]), (7, [7, 11, 2]), (9, [9, 0, 4])]
+        else:
+            triads = [(0, [0, 3, 7]), (3, [3, 7, 10]), (5, [5, 8, 0]), (7, [7, 11, 2]), (8, [8, 0, 3]), (10, [10, 2, 5])]
         pcs = [(n["midi"] - tonic_pc) % 12 for n in all_notes if b_start <= n["start_beat"] < b_end]
         best_root, best_ints, best_score = triads[0][0], triads[0][1], -1
         for r_off, ints in triads:
@@ -252,7 +289,7 @@ def extract_score_timeline(mxl_files, bpm_override=None):
         voiced = sorted(set(raw_voiced))
         if voiced:
             prev_center = sum(voiced) / len(voiced)
-        bar_chords.append({"bar": b, "root": root_midi, "notes": voiced})
+        bar_chords.append({"bar": b, "root": root_midi, "notes": voiced, "key": k_cur_label})
 
     return {
         "key": detected_key,
@@ -261,8 +298,75 @@ def extract_score_timeline(mxl_files, bpm_override=None):
         "beats_per_bar": beats_per_bar,
         "total_bars": total_bars,
         "notes": all_notes,
+        "key_segments": [{"start_bar": s["start_bar"], "key": s["key"]} for s in key_segments],
         "bar_chords": bar_chords,
     }
+
+
+def _shift_key_name(key_str: str, semitones: int) -> str:
+    if not key_str or semitones == 0:
+        return key_str
+    parts = key_str.strip().split()
+    tonic = parts[0]
+    mode = parts[1].lower() if len(parts) > 1 else "major"
+    try:
+        k = m21_key.Key(tonic, mode).transpose(semitones)
+        return f"{k.tonic.name} {'Major' if k.mode == 'major' else 'Minor'}"
+    except Exception:
+        return key_str
+
+
+def transpose_score_data(score_data, semitones: int):
+    st = int(semitones or 0)
+    if st == 0:
+        return score_data
+    new_notes = [dict(n, midi=max(24, min(108, int(n["midi"]) + st))) for n in score_data.get("notes", [])]
+    new_bar_chords = []
+    for bc in score_data.get("bar_chords", []):
+        nc = dict(bc)
+        if "root" in nc:
+            nc["root"] = max(24, min(96, int(nc["root"]) + st))
+        if "notes" in nc:
+            nc["notes"] = [max(24, min(96, int(p) + st)) for p in nc["notes"]]
+        if "key" in nc:
+            nc["key"] = _shift_key_name(nc["key"], st)
+        new_bar_chords.append(nc)
+    new_key_segments = [
+        {"start_bar": seg["start_bar"], "key": _shift_key_name(seg["key"], st)}
+        for seg in score_data.get("key_segments", [])
+    ]
+    out = dict(score_data)
+    out["key"] = _shift_key_name(score_data.get("key", "C Major"), st)
+    out["key_segments"] = new_key_segments
+    out["notes"] = new_notes
+    out["bar_chords"] = new_bar_chords
+    return out
+
+
+def parse_tones_spec(tones_str: str, default_transpose: int = 0):
+    alias_map = {"GOC": 0, "ORIGINAL": 0, "ORIG": 0, "NAM": -2, "MALE": -2, "NU": 2, "FEMALE": 2, "TRAM": -3, "LOW": -3, "CAO": 3, "HIGH": 3}
+    raw = (tones_str or "").strip()
+    if not raw:
+        st = int(default_transpose or 0)
+        tag = "GOC" if st == 0 else f"{'PLUS' if st > 0 else 'MINUS'}{abs(st)}"
+        return [(tag, st)]
+    result = []
+    seen = set()
+    for tok in raw.split(","):
+        t = tok.strip()
+        if not t:
+            continue
+        tu = t.upper()
+        if tu in alias_map:
+            st = alias_map[tu]
+            tag = tu
+        else:
+            st = int(t)
+            tag = "GOC" if st == 0 else f"{'PLUS' if st > 0 else 'MINUS'}{abs(st)}"
+        if (tag, st) not in seen:
+            seen.add((tag, st))
+            result.append((tag, st))
+    return result or [("GOC", 0)]
 
 
 def add_timed_events(track: MidiTrack, events, tpq: int):
@@ -900,6 +1004,8 @@ def main():
     ap.add_argument("--lyrics-file", default="")
     ap.add_argument("--bpm", type=float, default=None)
     ap.add_argument("--min-sec", type=float, default=0.0)
+    ap.add_argument("--transpose", type=int, default=0, help="Dich cung theo so nua cung, VD: -2 (Tone Nam), +2 (Tone Nu)")
+    ap.add_argument("--tones", type=str, default="", help="Xuat nhieu tone cung luc, VD: '0,-2,+2' hoac 'GOC,NAM,NU'")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
     stanzas = []
@@ -915,9 +1021,22 @@ def main():
     mxl_files = run_audiveris_omr(pngs, out_dir)
     score_data = extract_score_timeline(mxl_files, bpm_override=args.bpm)
 
-    total_sec, vocal_passes, stem_files, ensemble_info = build_pro_stems(score_data, out_dir, min_seconds=args.min_sec, title=args.title)
+    tone_specs = parse_tones_spec(args.tones, default_transpose=args.transpose)
+    tone_versions = []
+    total_sec = 0.0
+    vocal_passes = []
+    ensemble_info = None
     master_m4a = out_dir / "karaoke_master_48k.m4a"
-    render_and_master_stems(sf_path, stem_files, out_dir, master_m4a)
+    for t_idx, (tone_tag, semitones) in enumerate(tone_specs):
+        t_score = transpose_score_data(score_data, semitones)
+        t_dir = out_dir if t_idx == 0 else (out_dir / f"tone_{tone_tag.lower()}")
+        t_dir.mkdir(parents=True, exist_ok=True)
+        t_total, t_passes, t_stems, t_ens = build_pro_stems(t_score, t_dir, min_seconds=args.min_sec, title=args.title)
+        t_m4a = out_dir / ("karaoke_master_48k.m4a" if t_idx == 0 else f"karaoke_master_48k_{tone_tag.lower()}.m4a")
+        render_and_master_stems(sf_path, t_stems, t_dir, t_m4a)
+        if t_idx == 0:
+            total_sec, vocal_passes, ensemble_info, master_m4a = t_total, t_passes, t_ens, t_m4a
+        tone_versions.append({"tag": tone_tag, "semitones": semitones, "key": t_score["key"], "key_segments": t_score.get("key_segments", []), "audio_m4a": str(t_m4a)})
 
     lyrics_lines = []
     if args.lyrics_file and os.path.isfile(args.lyrics_file):
@@ -936,7 +1055,9 @@ def main():
         "title": args.title,
         "source_pdf": str(Path(args.pdf).resolve()),
         "pages": args.pages,
-        "key": score_data["key"],
+        "key": tone_versions[0]["key"] if tone_versions else score_data["key"],
+        "key_segments": tone_versions[0]["key_segments"] if tone_versions else score_data.get("key_segments", []),
+        "tone_versions": tone_versions,
         "time_signature": score_data["time_signature"],
         "bpm": score_data["bpm"],
         "duration_seconds": total_sec,
