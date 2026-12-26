@@ -1,7 +1,9 @@
 name: Sync YouTube Book Playlists (KONCAUHE)
 
 on:
-  workflow_dispatch:
+  workflow_dispatch: 
+  schedule:
+    - cron: '15 8 * * *'
 
 jobs:
   sync-playlists:
