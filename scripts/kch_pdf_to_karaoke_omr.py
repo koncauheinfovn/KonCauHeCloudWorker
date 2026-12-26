@@ -142,9 +142,20 @@ def extract_score_timeline(mxl_files, bpm_override=None):
                 if mm_list and mm_list[0].number:
                     detected_bpm = float(mm_list[0].number)
 
-        part = score.parts[0] if score.parts else score
+          if score.parts:
+            best_part = score.parts[0]
+            best_lyric_cnt = -1
+            for p_cand in score.parts:
+                l_cnt = sum(1 for n_el in p_cand.flatten().notes if getattr(n_el, "lyric", None) and str(n_el.lyric).strip())
+                if l_cnt > best_lyric_cnt:
+                    best_lyric_cnt = l_cnt
+                    best_part = p_cand
+            part = best_part if best_lyric_cnt > 0 else score.parts[0]
+        else:
+            part = score
         flat_part = part.flatten()
         page_end_beat = 0.0
+        part_notes = []
         for el in flat_part.notes:
             start_b = float(el.offset)
             dur_b = max(0.25, float(el.quarterLength))
@@ -156,12 +167,39 @@ def extract_score_timeline(mxl_files, bpm_override=None):
             else:
                 continue
             lyric_txt = (el.lyric or "").strip() if hasattr(el, "lyric") else ""
-            all_notes.append({
-                "start_beat": round(running_beat_offset + start_b, 4),
+            abs_start = round(running_beat_offset + start_b, 4)
+            tie_obj = getattr(el, "tie", None)
+            if tie_obj and getattr(tie_obj, "type", None) in ("continue", "stop") and part_notes:
+                merged = False
+                for prev in reversed(part_notes):
+                    if prev["midi"] == pitch_midi:
+                        prev["dur_beat"] = round(prev["dur_beat"] + dur_b, 4)
+                        if not prev["lyric"] and lyric_txt:
+                            prev["lyric"] = lyric_txt
+                        merged = True
+                        break
+                if merged:
+                    continue
+            part_notes.append({
+                "start_beat": abs_start,
                 "dur_beat": round(dur_b, 4),
                 "midi": pitch_midi,
                 "lyric": lyric_txt,
             })
+        part_notes.sort(key=lambda n: (n["start_beat"], -n["midi"]))
+        mono_notes = []
+        for n in part_notes:
+            if mono_notes and abs(n["start_beat"] - mono_notes[-1]["start_beat"]) <= 0.02:
+                if n["midi"] > mono_notes[-1]["midi"]:
+                    if not n["lyric"] and mono_notes[-1]["lyric"]:
+                        n["lyric"] = mono_notes[-1]["lyric"]
+                    mono_notes[-1] = n
+                elif not mono_notes[-1]["lyric"] and n["lyric"]:
+                    mono_notes[-1]["lyric"] = n["lyric"]
+            else:
+                mono_notes.append(n)
+        all_notes.extend(mono_notes)
+        
         running_beat_offset += math.ceil(page_end_beat / beats_per_bar) * beats_per_bar
 
     if not all_notes:
@@ -582,21 +620,55 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
             dialogues.append(f"Dialogue: 0,{fmt_ass_time(ds)},{fmt_ass_time(de)},Karaoke,,0,0,0,,{txt}")
             timed_json.append({"type": "countdown", "pass_idx": p_idx, "dots": dots, "preview": preview_line, "start": round(ds, 3), "end": round(de, 3), "text": txt})
 
+          def _split_kho_syllables(line_text: str):
+            out = []
+            for tok in str(line_text).strip().split():
+                if "-" in tok and len(tok) > 1 and not tok.startswith("-") and not tok.endswith("-"):
+                    parts = [p for p in tok.split("-") if p]
+                    for pi, part in enumerate(parts):
+                        if pi < len(parts) - 1:
+                            out.append((part + "-", False))
+                        else:
+                            out.append((part, True))
+                else:
+                    out.append((tok, True))
+            return out
+
         if pass_lines:
             all_words, line_word_counts = [], []
             for ln in pass_lines:
-                ws = [w for w in str(ln).strip().split() if w]
+                ws = _split_kho_syllables(ln)
                 if ws:
                     all_words.extend(ws)
                     line_word_counts.append(len(ws))
             n_notes, n_words = len(notes), max(1, len(all_words))
             word_spans = []
-            for wi, w in enumerate(all_words):
-                ni0 = min(n_notes - 1, int(round(wi * n_notes / n_words)))
-                ni1 = min(n_notes, max(ni0 + 1, int(round((wi + 1) * n_notes / n_words))))
-                s_t = notes[ni0]["start_sec"]
-                e_t = notes[ni1 - 1]["start_sec"] + notes[ni1 - 1]["dur_sec"]
-                word_spans.append((w, s_t, max(s_t + 0.12, e_t)))
+            prev_ni = -1
+            for wi, (w, sp) in enumerate(all_words):
+                if n_words <= n_notes:
+                    ni0 = int(wi * n_notes // n_words)
+                    if ni0 <= prev_ni:
+                        ni0 = min(n_notes - 1, prev_ni + 1)
+                    max_allowed = max(ni0, n_notes - (n_words - wi))
+                    ni0 = min(ni0, max_allowed)
+                    ni1 = min(n_notes, max(ni0 + 1, int((wi + 1) * n_notes // n_words)))
+                else:
+                    ni0 = min(n_notes - 1, int(wi * n_notes // n_words))
+                    ni1 = min(n_notes, ni0 + 1)
+                prev_ni = ni0
+                s_t = float(notes[ni0]["start_sec"])
+                e_t = float(notes[ni1 - 1]["start_sec"]) + float(notes[ni1 - 1]["dur_sec"])
+                if word_spans and s_t < word_spans[-1][1]:
+                    s_t = word_spans[-1][1]
+                if e_t < s_t + 0.08:
+                    e_t = s_t + 0.08
+                word_spans.append((w, s_t, e_t, sp))
+            for wi in range(len(word_spans) - 1):
+                w0, s0, e0, sp0 = word_spans[wi]
+                w1, s1, e1, sp1 = word_spans[wi + 1]
+                if e0 > s1:
+                    e0 = max(s0 + 0.05, s1)
+                    word_spans[wi] = (w0, s0, e0, sp0)
             pos, line_objs = 0, []
             for cnt in line_word_counts:
                 seg = word_spans[pos:pos + cnt]
@@ -605,14 +677,35 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
                     line_objs.append(seg)
         else:
             line_objs = [
-                [(n["lyric"] or "♪", n["start_sec"], n["start_sec"] + n["dur_sec"]) for n in notes[i:i + 8]]
+                [(n["lyric"] or "♪", float(n["start_sec"]), float(n["start_sec"]) + float(n["dur_sec"]), True) for n in notes[i:i + 8]]
                 for i in range(0, len(notes), 8)
             ]
 
         for li, seg in enumerate(line_objs):
             line_start, line_end = seg[0][1], seg[-1][2]
-            top_line = " ".join(f"{{\\kf{max(10, int(round((we - ws) * 100)))}}}{w}" for w, ws, we in seg)
-            next_plain = " ".join(x[0] for x in line_objs[li + 1]) if li + 1 < len(line_objs) else ""
+            if li + 1 < len(line_objs):
+                next_start = line_objs[li + 1][0][1]
+                if line_end > next_start:
+                    line_end = max(line_start + 0.1, next_start)
+            kf_parts = []
+            prev_e = line_start
+            for wi_s, (w, ws, we, sp) in enumerate(seg):
+                gap = ws - prev_e
+                if wi_s > 0 and gap >= 0.05:
+                    gap_cs = int(round(gap * 100))
+                    if gap_cs > 0:
+                        kf_parts.append(f"{{\\k{gap_cs}}}")
+                dur_cs = max(10, int(round((we - ws) * 100)))
+                kf_parts.append(f"{{\\kf{dur_cs}}}{w}{' ' if sp and wi_s < len(seg) - 1 else ''}")
+                prev_e = max(prev_e, we)
+            top_line = "".join(kf_parts).rstrip()
+            plain_parts = [f"{x[0]}{' ' if x[3] and xi < len(seg) - 1 else ''}" for xi, x in enumerate(seg)]
+            plain_text = "".join(plain_parts).rstrip()
+            if li + 1 < len(line_objs):
+                nxt = line_objs[li + 1]
+                next_plain = "".join(f"{x[0]}{' ' if x[3] and xi < len(nxt) - 1 else ''}" for xi, x in enumerate(nxt)).rstrip()
+            else:
+                next_plain = ""
             if next_plain:
                 full_txt = f"{{\\fad(120,120)}}{top_line}\\N{{\\r\\fs38\\c&H00E6E6E6&\\3c&H00000000&\\bord2.8\\shad1.5\\alpha&H20&}}{next_plain}"
             else:
@@ -622,12 +715,14 @@ def build_exact_karaoke_ass(title: str, bpm: float, vocal_passes, lyrics_lines, 
                 "type": "line",
                 "pass_idx": p_idx,
                 "line_idx": li,
-                "plain": " ".join(x[0] for x in seg),
+                "plain": plain_text,
                 "start": round(line_start, 3),
                 "end": round(line_end, 3),
-                "words": [{"w": w, "s": round(ws, 3), "e": round(we, 3)} for w, ws, we in seg],
+                "words": [{"w": w, "s": round(ws, 3), "e": round(we, 3), "sp": sp} for w, ws, we, sp in seg],
                 "text": full_txt,
             })
+
+ 
 
     ass_out.write_text(header + "\n".join(dialogues) + "\n", encoding="utf-8")
     return timed_json
@@ -648,9 +743,7 @@ def main():
     stanzas = []
     if getattr(args, "stanzas_json", "") and Path(args.stanzas_json).exists():
         stanzas = json.loads(Path(args.stanzas_json).read_text(encoding="utf-8"))
-    stanzas = []
-    if getattr(args, "stanzas_json", "") and Path(args.stanzas_json).exists():
-        stanzas = json.loads(Path(args.stanzas_json).read_text(encoding="utf-8"))
+ 
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -669,7 +762,7 @@ def main():
         lyrics_lines = [ln.strip() for ln in Path(args.lyrics_file).read_text(encoding="utf-8").splitlines() if ln.strip()]
 
     ass_path = out_dir / "karaoke_synced.ass"
-    timed_json = build_exact_karaoke_ass(args.title, score_data["bpm"], vocal_passes, lyrics_lines, ass_path, total_duration_sec=total_sec)
+    timed_json = build_exact_karaoke_ass(args.title, score_data["bpm"], vocal_passes, lyrics_lines, ass_path, total_duration_sec=total_sec, stanzas=stanzas)
 
     manifest = {
         "engine": "kch_pdf_to_karaoke_omr_pro_v2",
