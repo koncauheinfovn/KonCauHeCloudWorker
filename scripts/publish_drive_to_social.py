@@ -80,7 +80,7 @@ def get_or_create_playlist(yt, title: str) -> str:
                     cnt = int((item.get("contentDetails") or {}).get("itemCount") or 0)
                     if cnt > best_count:
                         best_id, best_count = item["id"], cnt
-             page_token = req.get("nextPageToken")
+            page_token = req.get("nextPageToken")
             if not page_token:
                 break
     except Exception as e:

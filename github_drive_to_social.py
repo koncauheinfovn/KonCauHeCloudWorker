@@ -144,7 +144,7 @@ FOLDER_THUMBS  = "1ONF7bAYFTeBVRN2DPK4CzhEVvql0Cc0q"
 FOLDER_POSTS   = "1OiogHwNNiRQA12gTnoqEq9QmEJuqOtzT"
 SHEET_ID       = "1cthpnbwCyec_bkC38hxTWcnYpLgnJLdxV6S8io-cY0M"
 
-PLAYLIST_TITLE = "Tiểu thuyết Điều Cha ông không thể ngờ tới"
+PLAYLIST_TITLE = "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)"
 PLAYLIST_DESC  = (
     "Trọn bộ AudioStory tiểu thuyết Điều Cha Ông Không Thể Ngờ Tới "
     "trên KONCAUHE.INFO.VN — Git kah tơngai, git kis sơnrài "
@@ -517,14 +517,25 @@ def get_published_ids(sheets) -> set[str]:
 def ensure_playlist(yt) -> str:
     try:
         token = None
+        best_id, best_cnt = "", -1
+        targets = {
+            PLAYLIST_TITLE.strip().lower(),
+            "tiểu thuyết điều cha ông không thể ngờ tới",
+            "điều cha ông không thể ngờ tới",
+        }
         while True:
-            res = yt.playlists().list(part="snippet", mine=True, maxResults=50, pageToken=token).execute()
+            res = yt.playlists().list(part="snippet,contentDetails", mine=True, maxResults=50, pageToken=token).execute()
             for pl in res.get("items", []):
-                if pl["snippet"]["title"].strip().lower() == PLAYLIST_TITLE.lower():
-                    return pl["id"]
+                t = pl.get("snippet", {}).get("title", "").strip().lower()
+                if t in targets or "điều cha ông không thể ngờ tới" in t:
+                    cnt = int((pl.get("contentDetails") or {}).get("itemCount") or 0)
+                    if cnt > best_cnt:
+                        best_id, best_cnt = pl["id"], cnt
             token = res.get("nextPageToken")
             if not token:
                 break
+        if best_id:
+            return best_id
         pl = yt.playlists().insert(
             part="snippet,status",
             body={
@@ -1108,11 +1119,8 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
             print(f"[WARN] Could not list YouTube playlists: {e}") 
             return "", pl_title
 
-    found_key = None
-    for k in alias_keys:
-        if k in cache["playlists"]:
-            found_key = k
-            break
+    matched_keys = [k for k in alias_keys if k in cache["playlists"]]
+    found_key = max(matched_keys, key=lambda k: int(cache["playlists"][k].get("itemCount", 0))) if matched_keys else None
 
     if found_key:
         info = cache["playlists"][found_key]
