@@ -844,6 +844,17 @@ def main():
 
     bgm = assets.get("KONCAUHE_BGM_BINHCA_TAYNGUYEN_48k.m4a", "")
     logo = assets.get("koncauhe_logo.png", "")
+    if not logo or not os.path.exists(logo):
+        for _lk, _lv in assets.items():
+            if "logo" in str(_lk).lower() and _lv and os.path.exists(str(_lv)):
+                logo = str(_lv)
+                break
+    if not logo or not os.path.exists(logo):
+        _lg_fb = os.path.join(work, "assets", "koncauhe_logo.png")
+        os.makedirs(os.path.dirname(_lg_fb), exist_ok=True)
+        if _kch_dl_prebuilt(drive, "1Xcj1Dy5WpXFMqamROdIDCmPbONKXTZ-N", _lg_fb):
+            logo = _lg_fb
+            print("[LOGO OK] Downloaded official round logo", flush=True)
     gong = assets.get("KONCAUHE_GONG_3S_48k.m4a", "")
 
     # Build scene list (100% verbatim, 0 truncation)
@@ -933,7 +944,7 @@ def main():
             sec = max(0.0, float(sec))
             hh = int(sec // 3600); mm = int((sec % 3600) // 60); ss = sec % 60
             return f"{hh}:{mm:02d}:{ss:05.2f}"
-        def _build_karaoke_mp4(out_path, w, h, img_key):
+        def _build_karaoke_mp4(out_path, w, h, img_key, include_lyrics: bool = True):
             import re as _re_k
             _ac = _draft_data.get("audio_config") or {}
             _sf = str(_ac.get("soundfont") or "").lower()
@@ -941,15 +952,16 @@ def main():
                 raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke bat buoc dung Audiveris OMR MusicXML (.mxl) + MuseScore_General.sf3, cam MIDI thu cong FluidR3_GM.sf2!")
             _ass_p = os.path.join(_scene_dir, f"karaoke_{w}x{h}.ass")
             _is_land = (w >= h)
-            _fs = 54 if _is_land else 44
-            _fs_dot = 42 if _is_land else 36
-            _fs_cta = 30 if _is_land else 26
-            _max_ch = 38 if _is_land else 25
-            _y_a = 790 if _is_land else 1310
-            _y_b = 880 if _is_land else 1405
-            _y_dot = _y_a - 64
-            _x_l = 130 if _is_land else 70
-            _x_r = (w - 130) if _is_land else (w - 70)
+            _fs = 54 if _is_land else 42
+            _fs_dot = 42 if _is_land else 34
+            _fs_cta = 30 if _is_land else 24
+            _max_ch = 38 if _is_land else 22
+            _y_a = 790 if _is_land else 1285
+            _y_b = 880 if _is_land else 1380
+            _y_dot = (_y_a - 64) if _is_land else 1215
+            _x_l = 140 if _is_land else 70
+            _x_r = (w - 140) if _is_land else (w - 70)
+            _x_c = w // 2
             _box_y = 708 if _is_land else 1230
             _box_h = 212 if _is_land else 220
 
@@ -957,9 +969,9 @@ def main():
                 f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 2\n\n"
                 "[V4+ Styles]\n"
                 "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-                f"Style: RowA,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,1,{_x_l},80,40,1\n"
-                f"Style: RowB,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,3,80,{_x_l},40,1\n"
-                f"Style: Dots,DejaVu Sans,{_fs_dot},&H004FD5FF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,1,{_x_l},80,40,1\n"
+                f"Style: RowA,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,{1 if _is_land else 2},{_x_l if _is_land else 70},{80 if _is_land else 70},40,1\n"
+                f"Style: RowB,DejaVu Sans,{_fs},&H004FD5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,{3 if _is_land else 2},{80 if _is_land else 70},{_x_l if _is_land else 70},40,1\n"
+                f"Style: Dots,DejaVu Sans,{_fs_dot},&H004FD5FF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,{1 if _is_land else 2},{_x_l if _is_land else 70},{80 if _is_land else 70},40,1\n"
                 f"Style: TopCTA,DejaVu Sans,{_fs_cta},&H004FD5FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,3,2,0,8,60,60,36,1\n\n"
                 "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
             )
@@ -1038,7 +1050,7 @@ def main():
                 _t1 = max(_t0 + 0.4, float(_ln.get("end", _t0 + 3.0)))
                 if _ln.get("type") == "countdown":
                     _dots = str(_ln.get("dots") or "● ● ●")
-                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})\\t(0,120,\\fscx122\\fscy122)\\t(120,280,\\fscx100\\fscy100)}}{_dots}")
+                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{{chr(92)}an{1 if _is_land else 2}{chr(92)}pos({_x_l if _is_land else _x_c},{_y_dot})\\t(0,120,\\fscx122\\fscy122)\\t(120,280,\\fscx100\\fscy100)}}{_dots}")
                     continue
                 _raw_tx = str(_ln.get("text") or "").strip()
                 _word_objs = _ln.get("words") if isinstance(_ln.get("words"), list) else []
@@ -1046,7 +1058,7 @@ def main():
                     continue
                 if "●" in _raw_tx and "\\N" in _raw_tx:
                     _dpart = _re_k.sub(r"\{[^}]*\}", "", _raw_tx.split("\\N")[0]).strip()
-                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{\\an1\\pos({_x_l},{_y_dot})\\t(0,120,\\fscx122\\fscy122)\\t(120,280,\\fscx100\\fscy100)}}{_dpart}")
+                    _ev.append(f"Dialogue: 2,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},Dots,,0,0,0,,{{{chr(92)}an{1 if _is_land else 2}{chr(92)}pos({_x_l if _is_land else _x_c},{_y_dot})\\t(0,120,\\fscx122\\fscy122)\\t(120,280,\\fscx100\\fscy100)}}{_dpart}")
                     continue
                 if _word_objs:
                     _w_chunks = _wrap_words_smart(_word_objs, _max_ch)
@@ -1068,7 +1080,7 @@ def main():
             for _idx, (_t0, _t1, _ch, _ch_words) in enumerate(_lyric_items):
                 _is_a = (_idx % 2 == 0)
                 _style = "RowA" if _is_a else "RowB"
-                _pos = f"{{\\an1\\pos({_x_l},{_y_a})}}" if _is_a else f"{{\\an3\\pos({_x_r},{_y_b})}}"
+                _pos = (f"{{{chr(92)}an1{chr(92)}pos({_x_l},{_y_a})}}" if _is_a else f"{{{chr(92)}an3{chr(92)}pos({_x_r},{_y_b})}}") if _is_land else (f"{{{chr(92)}an2{chr(92)}pos({_x_c},{_y_a})}}" if _is_a else f"{{{chr(92)}an2{chr(92)}pos({_x_c},{_y_b})}}")
                 _pre = max(0.0, _t0 - 1.1)
                 if _idx >= 2:
                     _pre = max(_pre, _lyric_items[_idx - 2][1] + 0.08)
@@ -1115,7 +1127,7 @@ def main():
             _lg_rx = 85 if _is_land else 65
             if logo and os.path.exists(logo):
                 _fc = (
-                    f"[0:v]ass='{_ass_esc}'[vsub];"
+                    (f"[0:v]ass='{_ass_esc}'[vsub];" if include_lyrics else "[0:v]null[vsub];")
                     f"[2:v]scale={_lg_s}:{_lg_s},format=rgba,split[lg_rgb][lg_a];"
                     f"[lg_rgb]eq=brightness='0.18*sin(2*PI*t/1.4)':saturation='1.0+0.25*sin(2*PI*t/1.4)':eval=frame,format=rgba[lg_p];"
                     f"[lg_a]alphaextract[lg_mask];"
@@ -1124,7 +1136,7 @@ def main():
                 )
                 subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             else:
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", f"ass='{_ass_esc}',format=yuv420p", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", (f"ass='{_ass_esc}',format=yuv420p" if include_lyrics else "format=yuv420p"), "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             print(f"[KARAOKE OK] Built {out_path} ({w}x{h}) — Modern 2-Line A/B + Pulsing Logo", flush=True)
         def _wrap_shared_io(body_mp4, intro_p, outro_p, w, h):
             parts = [x for x in (intro_p, body_mp4, outro_p) if x and os.path.exists(str(x))]
@@ -1153,10 +1165,16 @@ def main():
 
         if args.aspect in ("both", "16:9"):
             _build_karaoke_mp4(mp4_16x9, 1920, 1080, "image_16x9_id")
+            if _is_true_karaoke:
+                inst_16x9 = os.path.join(work, f"{base_name}_INSTRUMENTAL_16x9.mp4")
+                _build_karaoke_mp4(inst_16x9, 1920, 1080, "image_16x9_id", include_lyrics=False)
             if not _is_true_karaoke:
                 _wrap_shared_io(mp4_16x9, assets.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""), assets.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4", ""), 1920, 1080)
         if args.aspect in ("both", "9:16"):
             _build_karaoke_mp4(mp4_9x16, 1080, 1920, "image_9x16_id")
+            if _is_true_karaoke:
+                inst_9x16 = os.path.join(work, f"{base_name}_INSTRUMENTAL_9x16.mp4")
+                _build_karaoke_mp4(inst_9x16, 1080, 1920, "image_9x16_id", include_lyrics=False)
             if not _is_true_karaoke:
                 _wrap_shared_io(mp4_9x16, assets.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""), assets.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4", ""), 1080, 1920)
     if not _is_karaoke_pkg:
@@ -1310,6 +1328,28 @@ def main():
     id_post_16 = upload_to_drive(drive, post_16_txt, POSTS_FOLDER_ID, "text/plain")
     id_post_9  = upload_to_drive(drive, post_9_txt, POSTS_FOLDER_ID, "text/plain")
     id_post = f"{id_post_16},{id_post_9}"
+    if locals().get("_is_true_karaoke"):
+        _inst_title = f"Nhạc Không Lời Hòa Tấu Tây Nguyên — {entry['name']}"
+        _inst_body = (
+            _inst_title + chr(10) + chr(10)
+            + "Giai điệu hòa tấu êm dịu, không lời, thích hợp nghe tĩnh tâm, cầu nguyện và thưởng thức âm hưởng núi rừng Tây Nguyên." + chr(10)
+            + "Sản xuất bởi KONCAUHE.INFO.VN." + chr(10) + chr(10)
+            + "#NhacKhongLoi #HoaTauTayNguyen #ThanhCaKHo #KonCauHe"
+        )
+        _i16 = locals().get("inst_16x9", "")
+        _i9 = locals().get("inst_9x16", "")
+        if _i16 and os.path.exists(_i16):
+            _inst_txt_16 = os.path.join(work, f"{base_name}_INSTRUMENTAL_16x9.txt")
+            with open(_inst_txt_16, "w", encoding="utf-8") as f:
+                f.write(_inst_body)
+            upload_to_drive(drive, _i16, YT_FOLDER_ID, "video/mp4")
+            upload_to_drive(drive, _inst_txt_16, POSTS_FOLDER_ID, "text/plain")
+        if _i9 and os.path.exists(_i9):
+            _inst_txt_9 = os.path.join(work, f"{base_name}_INSTRUMENTAL_9x16.txt")
+            with open(_inst_txt_9, "w", encoding="utf-8") as f:
+                f.write(_inst_body)
+            upload_to_drive(drive, _i9, FB_FOLDER_ID, "video/mp4")
+            upload_to_drive(drive, _inst_txt_9, POSTS_FOLDER_ID, "text/plain")
 
     if target_ky in prog.get("failed_queue", []):
         prog["failed_queue"].remove(target_ky)
