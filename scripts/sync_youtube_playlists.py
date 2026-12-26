@@ -116,6 +116,16 @@ def norm_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s).strip()
 
 
+def canonical_group_key(title: str) -> str:
+    cur_key = norm_key(title)
+    for canonical, spec in PLAYLIST_SPEC.items():
+        ck = norm_key(canonical)
+        alias_keys = {norm_key(a) for a in spec.get("aliases", [])}
+        if cur_key == ck or cur_key in alias_keys:
+            return ck
+    return cur_key
+
+
 def build_yt_client(token_raw: str):
     info = json.loads(token_raw)
     creds = Credentials.from_authorized_user_info(info)
@@ -156,6 +166,118 @@ def list_playlist_items(yt, playlist_id: str):
         if not page_token:
             break
     return items
+
+
+def deduplicate_all_playlists(yt, label: str):
+    playlists = list_all_playlists(yt)
+    groups = {}
+    for pl in playlists:
+        title = pl.get("snippet", {}).get("title", "")
+        gk = canonical_group_key(title)
+        if not gk:
+            continue
+        groups.setdefault(gk, []).append(pl)
+
+    total_merged_videos = 0
+    total_deleted_playlists = 0
+
+    for gk, group in groups.items():
+        if len(group) < 2:
+            continue
+
+        group.sort(
+            key=lambda p: (
+                -int(p.get("contentDetails", {}).get("itemCount", 0) or 0),
+                p.get("snippet", {}).get("publishedAt") or "9999-99-99T99:99:99Z",
+                p["id"],
+            )
+        )
+        main_pl = group[0]
+        main_id = main_pl["id"]
+        main_title = main_pl.get("snippet", {}).get("title", "")
+        dups = group[1:]
+
+        existing_vids = {
+            it.get("contentDetails", {}).get("videoId")
+            for it in list_playlist_items(yt, main_id)
+            if it.get("contentDetails", {}).get("videoId")
+        }
+
+        group_merged = 0
+        group_deleted = 0
+
+        print(
+            f"  [DEDUP GROUP] '{main_title}' | keep={main_id} "
+            f"(items={len(existing_vids)}) | duplicates={len(dups)}"
+        )
+
+        for dup_pl in dups:
+            dup_id = dup_pl["id"]
+            dup_title = dup_pl.get("snippet", {}).get("title", "")
+            dup_items = list_playlist_items(yt, dup_id)
+            errors = 0
+
+            for item in dup_items:
+                vid = item.get("contentDetails", {}).get("videoId")
+                item_id = item.get("id")
+                if not vid:
+                    continue
+                if vid not in existing_vids:
+                    try:
+                        yt.playlistItems().insert(
+                            part="snippet",
+                            body={
+                                "snippet": {
+                                    "playlistId": main_id,
+                                    "resourceId": {"kind": "youtube#video", "videoId": vid},
+                                }
+                            },
+                        ).execute()
+                        existing_vids.add(vid)
+                        group_merged += 1
+                        total_merged_videos += 1
+                        print(f"    [MERGED] {vid}: '{dup_title}' ({dup_id}) -> '{main_title}' ({main_id})")
+                    except HttpError as e:
+                        status = getattr(getattr(e, "resp", None), "status", None)
+                        if status in (400, 404):
+                            print(f"    [SKIP INVALID] {vid} (HTTP {status}) in '{dup_title}': {e}")
+                        else:
+                            errors += 1
+                            print(f"    [ERR] Failed inserting {vid} into {main_id}: {e}")
+                            continue
+                else:
+                    print(f"    [ALREADY IN MAIN] {vid} in '{main_title}'")
+
+                try:
+                    yt.playlistItems().delete(id=item_id).execute()
+                except HttpError as e:
+                    status = getattr(getattr(e, "resp", None), "status", None)
+                    if status in (400, 404):
+                        print(f"    [SKIP DELETE ITEM] {item_id} (HTTP {status}) in '{dup_title}': {e}")
+                    else:
+                        errors += 1
+                        print(f"    [ERR] Failed removing {item_id} from '{dup_title}': {e}")
+
+            if errors == 0:
+                try:
+                    yt.playlists().delete(id=dup_id).execute()
+                    group_deleted += 1
+                    total_deleted_playlists += 1
+                    print(f"    [DELETED DUP] '{dup_title}' ({dup_id})")
+                except HttpError as e:
+                    print(f"    [ERR] Could not delete duplicate playlist '{dup_title}' ({dup_id}): {e}")
+            else:
+                print(f"    [KEEP DUP] '{dup_title}' ({dup_id}) kept due to {errors} error(s)")
+
+        print(
+            f"  [DEDUP SUMMARY] {label} | kept='{main_title}' ({main_id}) | "
+            f"merged_videos={group_merged} | deleted_duplicates={group_deleted}"
+        )
+
+    print(
+        f"  [CHANNEL DEDUP TOTAL] {label} | "
+        f"merged_videos={total_merged_videos} | deleted_duplicates={total_deleted_playlists}"
+    )
 
 
 def sync_channel(label: str, token_raw: str):
@@ -277,6 +399,9 @@ def sync_channel(label: str, token_raw: str):
             },
         ).execute()
         print(f"  [UPDATED] '{cur_title}' -> '{matched_canonical}' ({pl_id})")
+
+    # 4. Gop tong quat moi playlist trung ten / cung cuon sach thanh DUNG 1 playlist duy nhat
+    deduplicate_all_playlists(yt, label)
 
 
 def main():
