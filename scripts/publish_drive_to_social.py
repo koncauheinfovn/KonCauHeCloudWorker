@@ -183,6 +183,8 @@ def _kch_detect_book_title(yt_title: str) -> str:
     explicit_pl = (_os.environ.get("KCH_PLAYLIST_TITLE") or "").strip()
     raw = str(yt_title or "").strip()
     low = f"{raw} {explicit_pl}".lower()
+    if any(k in low for k in ("hòa tấu", "hoa tau", "không lời", "khong loi", "instrumental")):
+        return "Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE"
     if any(k in low for k in ("karaoke", "thánh ca", "thanh ca", "jongro", "jơngrơ")):
         return "Karaoke Thánh Ca K'Ho — KONCAUHE"
     if explicit_pl:

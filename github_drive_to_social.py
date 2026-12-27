@@ -1636,3 +1636,75 @@ except Exception:
 
 if __name__ == "__main__":
     main()
+
+# >>> KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_START >>>
+KCH_INSTRUMENTAL_PL_TITLE = "Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE"
+KCH_INSTRUMENTAL_PL_DESC = (
+    "Tuyển tập các bản Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời độc bản (đàn T'rưng, sáo trúc, "
+    "đàn đá, cồng chiêng, trống Hơgơr) giúp quý khán thính giả lắng đọng tâm hồn, tĩnh tâm và cầu nguyện mỗi ngày.\n\n"
+    "Hệ thống kênh chính thức KONCAUHE.INFO.VN:\n"
+    "• Website: https://koncauhe.info.vn\n"
+    "• YouTube: Kon Cau He & Giữa Đại Ngàn (@koncauhechannel)\n"
+    "• Fanpage Facebook: Kon Cau He & DÀ DỜNG\n\n"
+    "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm "
+    "— Xin Đấng Emmanuel luôn ở cùng quý khán thính giả.\n\n"
+    "#NhacKhongLoi #HoaTauTayNguyen #NhacCuTayNguyen #KonCauHe #TayNguyen"
+)
+
+def _kch_is_instrumental_item(stem: str = "", title: str = "", desc: str = "") -> bool:
+    blob = f"{stem} {title} {desc}".lower()
+    return any(k in blob for k in (
+        "instrumental", "hoa_tau", "hòa tấu", "hoa tau",
+        "khong_loi", "không lời", "nhac_khong_loi", "nhạc không lời",
+    ))
+
+def _kch_audio_pcm_sha256(mp4_path) -> str:
+    import hashlib, subprocess
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(mp4_path), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180, check=False
+        )
+        if proc.stdout:
+            return hashlib.sha256(proc.stdout).hexdigest()
+    except Exception:
+        pass
+    return ""
+
+try:
+    if "_KCH_BOOK_CATALOG" in globals() and isinstance(_KCH_BOOK_CATALOG, dict):
+        _KCH_BOOK_CATALOG[KCH_INSTRUMENTAL_PL_TITLE] = {
+            "desc": KCH_INSTRUMENTAL_PL_DESC,
+            "aliases": [
+                "hoa tau nhac cu tay nguyen khong loi koncauhe",
+                "hoa tau nhac cu tay nguyen khong loi",
+                "nhac khong loi hoa tau tay nguyen",
+                "nhac khong loi koncauhe",
+            ],
+        }
+except Exception:
+    pass
+
+if "_kch_extract_book_name" in globals() and "_orig_kch_extract_book_name_inst" not in globals():
+    _orig_kch_extract_book_name_inst = _kch_extract_book_name
+    def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
+        if _kch_is_instrumental_item(stem, title, desc):
+            return KCH_INSTRUMENTAL_PL_TITLE
+        return _orig_kch_extract_book_name_inst(stem, title, desc)
+
+if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals():
+    _orig_list_folder_inst_guard = list_folder
+    def list_folder(drive, folder_id: str) -> list[dict]:
+        items = _orig_list_folder_inst_guard(drive, folder_id)
+        fb_fid = globals().get("FOLDER_FB") or globals().get("FOLDER_FACEBOOK_9X16") or ""
+        if fb_fid and folder_id == fb_fid:
+            kept = []
+            for it in items:
+                nm = str(it.get("name", ""))
+                if _kch_is_instrumental_item(nm, "", ""):
+                    log.info("[INST-YT-ONLY] Bỏ qua đăng Facebook 9:16 cho bản Nhạc Không Lời: %s", nm)
+                    continue
+                kept.append(it)
+            return kept
+        return items
+# <<< KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_END <<<
