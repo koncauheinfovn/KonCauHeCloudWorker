@@ -550,7 +550,17 @@ def ensure_playlist(yt) -> str:
         return None
 
 def add_to_playlist(yt, playlist_id: str, video_id: str):
-    if yt.playlistItems().list(part="snippet", playlistId=playlist_id, videoId=video_id, maxResults=5).execute().get("items"):
+    for _a in range(5):
+        try:
+            if yt.playlistItems().list(part="snippet", playlistId=playlist_id, videoId=video_id, maxResults=5).execute().get("items"):
+                return True
+            break
+        except Exception as _e:
+            if "playlistNotFound" in str(_e) and _a < 4:
+                __import__("time").sleep(3)
+                continue
+            raise
+    if False:
         return
     yt.playlistItems().insert(
         part="snippet",

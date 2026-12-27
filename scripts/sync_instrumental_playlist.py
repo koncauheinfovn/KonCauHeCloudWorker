@@ -49,7 +49,10 @@ def sync_channel(yt, label: str):
                 print(f"[{label}] Bỏ qua bản trùng giai điệu/tên: {title} ({vid})")
                 continue
             seen_keys.add(tk)
-            gds.add_to_playlist(yt, pl_id, vid)
+            try:
+                gds.add_to_playlist(yt, pl_id, vid)
+            except Exception as _err:
+                print("Skip", vid, _err)
             added += 1
             print(f"[{label}] Đã đưa vào '{pl_title}': {title} ({vid})")
         page_token = res.get("nextPageToken")
