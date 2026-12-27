@@ -1713,7 +1713,7 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
     _orig_list_folder_inst_guard = list_folder
     def list_folder(drive, folder_id: str) -> list[dict]:
         items = _orig_list_folder_inst_guard(drive, folder_id)
-        fb_fid = globals().get("FOLDER_FB") or globals().get("FOLDER_FACEBOOK_9X16") or ""
+        fb_fid = globals().get("FOLDER_FB_9X16") or globals().get("FOLDER_FB") or globals().get("FOLDER_FACEBOOK_9X16") or ""
         if fb_fid and folder_id == fb_fid:
             kept = []
             for it in items:
