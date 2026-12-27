@@ -1126,7 +1126,8 @@ def main():
                 _pre = max(0.0, _t0 - 1.1)
                 if _idx >= 2:
                     _pre = max(_pre, _lyric_items[_idx - 2][1] + 0.08)
-                _post = _t1 + 0.35
+                _is_last_lyric = (_idx == len(_lyric_items) - 1)
+                _post = _t1 + (1.25 if _is_last_lyric else 0.35)
                 if _idx + 2 < len(_lyric_items):
                     _post = min(_post, _lyric_items[_idx + 2][0] - 0.10)
                 if _pre < _t0 - 0.05:
@@ -1134,7 +1135,8 @@ def main():
                 _kf_tx = _mk_kf_from_words(_ch_words) if _ch_words else _mk_kf(_ch, max(0.3, _t1 - _t0))
                 _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t0)},{_fmt_ass_t(_t1)},{_style},,0,0,0,,{_pos}{{\\fscx104\\fscy104}}{_kf_tx}")
                 if _post > _t1 + 0.05:
-                    _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t1)},{_fmt_ass_t(_post)},{_style},,0,0,0,,{_pos}{{\\fad(0,180)\\c&H004FD5FF&}}{_ch}")
+                    _fade_ms = 800 if _is_last_lyric else 180
+                    _ev.append(f"Dialogue: 1,{_fmt_ass_t(_t1)},{_fmt_ass_t(_post)},{_style},,0,0,0,,{_pos}{{\\fad(0,{_fade_ms})\\c&H004FD5FF&}}{_ch}")
 
             # Every 60s TopCTA interaction banner
             _max_t = max((x[1] for x in _lyric_items), default=180.0)
@@ -1164,6 +1166,23 @@ def main():
             open(_cl, "w", encoding="utf-8").write("\n".join(f"file '{p}'" for p in _segs) + "\n")
             _raw_v = os.path.join(_scene_dir, f"kraw_{w}x{h}.mp4")
             subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", _cl, "-c", "copy", _raw_v], check=True, capture_output=True)
+            def _probe_dur_sec(fpath):
+                try:
+                    _pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(fpath)], capture_output=True, text=True, check=True)
+                    return float((_pr.stdout or "0").strip() or "0")
+                except Exception:
+                    return 0.0
+            _a_dur, _v_dur = _probe_dur_sec(_kbgm_path), _probe_dur_sec(_raw_v)
+            _fin_dur = min(_a_dur, _v_dur) if (_a_dur > 5.0 and _v_dur > 5.0) else max(_a_dur, _v_dur)
+            _vf_fade = f",fade=t=out:st={max(1.0, _fin_dur - 3.0):.2f}:d=3.0" if _fin_dur > 6.0 else ""
+            _af_fade = f"afade=t=out:st={max(1.0, _fin_dur - 2.8):.2f}:d=2.8:curve=exp" if _fin_dur > 6.0 else "anull"
+            if include_lyrics and _fin_dur > 14.0:
+                _cur_ass = open(_ass_p, "r", encoding="utf-8").read()
+                if "KONCAUHE.INFO.VN" not in _cur_ass.split("[Events]")[-1][-300:]:
+                    _song_ttl = str(_draft_data.get("song_title_original") or _draft_data.get("title") or "").strip()
+                    _ec_s, _ec_e = max(0.0, _fin_dur - 5.8), max(1.5, _fin_dur - 0.4)
+                    _ec_fs, _ec_sub = (54, 32) if _is_land else (42, 26)
+                    open(_ass_p, "a", encoding="utf-8").write(f"Dialogue: 4,{_fmt_ass_t(_ec_s)},{_fmt_ass_t(_ec_e)},TopCTA,,0,0,0,,{{\\an5\\pos({w//2},{h//2})\\fad(800,1200)\\bord4\\shad2\\3c&H00000000&\\4c&H80000000&\\c&H004FD5FF&\\fs{_ec_fs}}}{_song_ttl}\\N{{\\r\\fs{_ec_sub}\\c&H00FFFFFF&\\bord3\\shad1.5}}KONCAUHE.INFO.VN\n")
             _ass_esc = _ass_p.replace("\\", "/").replace(":", "\\:")
             _lg_s = 156 if _is_land else 142
             _lg_rx = 85 if _is_land else 65
@@ -1174,11 +1193,12 @@ def main():
                     f"[lg_rgb]eq=brightness='0.18*sin(2*PI*t/1.4)':saturation='1.0+0.25*sin(2*PI*t/1.4)':eval=frame,format=rgba[lg_p];"
                     f"[lg_a]alphaextract[lg_mask];"
                     f"[lg_p][lg_mask]alphamerge[lg];"
-                    f"[vsub][lg]overlay=W-w-{_lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
+                    f"[vsub][lg]overlay=W-w-{_lg_rx}:H-h-30:shortest=1:format=auto{_vf_fade},format=yuv420p[vout];"
+                    f"[1:a]{_af_fade}[aout]"
                 )
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-framerate", "30", "-loop", "1", "-i", logo, "-filter_complex", _fc, "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             else:
-                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", (f"ass='{_ass_esc}',format=yuv420p" if include_lyrics else "format=yuv420p"), "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
+                subprocess.run(["ffmpeg", "-y", "-i", _raw_v, "-i", _kbgm_path, "-vf", ((f"ass='{_ass_esc}'{_vf_fade},format=yuv420p") if include_lyrics else f"null{_vf_fade},format=yuv420p"), "-af", _af_fade, "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k", "-shortest", "-movflags", "+faststart", out_path], check=True, capture_output=True)
             print(f"[KARAOKE OK] Built {out_path} ({w}x{h}) — Modern 2-Line A/B + Pulsing Logo", flush=True)
         def _wrap_shared_io(body_mp4, intro_p, outro_p, w, h):
             parts = [x for x in (intro_p, body_mp4, outro_p) if x and os.path.exists(str(x))]
