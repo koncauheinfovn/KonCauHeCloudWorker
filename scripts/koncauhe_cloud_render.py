@@ -935,12 +935,24 @@ def main():
     if _is_karaoke_pkg:
         print("[KARAOKE FFMPEG-ONLY] Detected Karaoke package — rendering directly with prebuilt 48kHz BGM, 16:9/9:16 images, and synced ASS lyrics (zero TTS)!", flush=True)
         _acfg = _draft_data.get("audio_config") if isinstance(_draft_data.get("audio_config"), dict) else {}
-        _kbgm_id = str(_acfg.get("bgm_karaoke_drive_id") or _draft_data.get("bgm_drive_id") or "").strip()
+        _kassets = _draft_data.get("karaoke_assets") if isinstance(_draft_data.get("karaoke_assets"), dict) else {}
+        _kbgm_id = str(_acfg.get("bgm_karaoke_drive_id") or _draft_data.get("bgm_drive_id") or _kassets.get("audio_single_m4a_id") or _kassets.get("bgm_karaoke_drive_id") or _kassets.get("bgm_drive_id") or "").strip()
         _kbgm_path = os.path.join(_scene_dir, "karaoke_bgm.m4a")
         if not _kch_dl_prebuilt(drive, _kbgm_id, _kbgm_path):
             raise RuntimeError(f"[KARAOKE ERR] Khong tai duoc nhac nen Karaoke Drive ID={_kbgm_id}")
         _k_scenes = _draft_data.get("scenes") if isinstance(_draft_data.get("scenes"), list) else []
         _k_lyrics = _draft_data.get("karaoke_lyrics_timed") if isinstance(_draft_data.get("karaoke_lyrics_timed"), list) else []
+        if not _k_lyrics and str(_kassets.get("manifest_json_id") or "").strip():
+            _kman_path = os.path.join(_scene_dir, "karaoke_manifest.json")
+            if _kch_dl_prebuilt(drive, str(_kassets.get("manifest_json_id")).strip(), _kman_path):
+                try:
+                    with open(_kman_path, "r", encoding="utf-8") as _mf:
+                        _mdata = json.load(_mf)
+                    if isinstance(_mdata.get("karaoke_lyrics_timed"), list):
+                        _k_lyrics = _mdata["karaoke_lyrics_timed"]
+                        print(f"[KARAOKE MANIFEST] Loaded {len(_k_lyrics)} timed lyric events from manifest_json_id", flush=True)
+                except Exception as _me:
+                    print(f"[KARAOKE MANIFEST WARN] {_me}", flush=True)
         def _fmt_ass_t(sec):
             sec = max(0.0, float(sec))
             hh = int(sec // 3600); mm = int((sec % 3600) // 60); ss = sec % 60
@@ -949,7 +961,8 @@ def main():
             import re as _re_k
             _ac = _draft_data.get("audio_config") or {}
             _sf = str(_ac.get("soundfont") or "").lower()
-            if "fluidr3" in _sf or "musescore" not in _sf or not _ac.get("omr_musicxml_verified"):
+            _is_prebuilt_pkg = bool(_draft_data.get("strict_gemini_prebuilt_audio")) or str(_draft_data.get("pipeline_mode") or "").upper() == "FFMPEG_ONLY_ZERO_GEN"
+            if (not _is_prebuilt_pkg) and ("fluidr3" in _sf or "musescore" not in _sf or not _ac.get("omr_musicxml_verified")):
                 raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke bat buoc dung Audiveris OMR MusicXML (.mxl) + MuseScore_General.sf3, cam MIDI thu cong FluidR3_GM.sf2!")
             _ass_p = os.path.join(_scene_dir, f"karaoke_{w}x{h}.ass")
             _is_land = (w >= h)
