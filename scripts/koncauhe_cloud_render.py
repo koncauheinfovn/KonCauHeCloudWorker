@@ -842,10 +842,38 @@ def main():
     )
 
     _gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    _of = (_draft_data.get("output_filenames") if isinstance(_draft_data, dict) else None) or {}
+    import re as _re_nm, unicodedata as _ud_nm, datetime as _dt_nm
+    def _kch_slug_nm(txt):
+        s = _ud_nm.normalize("NFKD", str(txt or "")).encode("ascii", "ignore").decode("ascii")
+        s = _re_nm.sub(r"[^A-Za-z0-9]+", "_", s).strip("_")
+        return s[:64]
+
+    _dd_nm = _draft_data if isinstance(_draft_data, dict) else {}
+    _of = _dd_nm.get("output_filenames") or {}
     _custom_v16 = str(_of.get("video_16x9") or "").strip()
+    _explicit_stem = str(
+        _dd_nm.get("output_stem")
+        or _dd_nm.get("file_stem")
+        or _dd_nm.get("song_slug")
+        or _dd_nm.get("kch_video_id")
+        or ""
+    ).strip()
     if _custom_v16:
         base_name = _custom_v16.removesuffix(".mp4").removesuffix("_16x9")
+    elif _explicit_stem:
+        base_name = _explicit_stem.removesuffix(".mp4").removesuffix("_16x9")
+    elif int(target_ky or 0) <= 0:
+        _raw_t = (
+            _dd_nm.get("song_title")
+            or _dd_nm.get("title")
+            or _dd_nm.get("work_title")
+            or _dd_nm.get("youtube_title")
+            or (entry.get("name") if isinstance(entry, dict) else "")
+            or ""
+        )
+        _slug = _kch_slug_nm(_raw_t)
+        _kind = "KARAOKE" if ("karaoke" in str(_dd_nm.get("mode") or _dd_nm.get("type") or _dd_nm.get("format") or "").lower() or _dd_nm.get("karaoke_assets")) else "RN"
+        base_name = f"KONCAUHE_{_kind}_{_slug}" if _slug else f"KONCAUHE_{_kind}_{_dt_nm.datetime.now().strftime('%Y%m%d_%H%M%S')}"
     else:
         base_name = f"{target_ky:02d}_KONCAUHE_{book['book_id']}_Ky{target_ky:02d}"
     mp4_16x9 = os.path.join(work, f"{base_name}_16x9.mp4")
