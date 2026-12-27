@@ -68,12 +68,32 @@ def list_all_playlist_items(yt, playlist_id):
     return items
 
 
+
+def get_or_create_playlist(yt, title, desc):
+    page_token = None
+    while True:
+        resp = yt.playlists().list(part="snippet", mine=True, maxResults=50, pageToken=page_token).execute()
+        for item in resp.get("items", []):
+            if (item.get("snippet", {}).get("title") or "").strip() == title.strip():
+                return item["id"]
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+    created = yt.playlists().insert(
+        part="snippet,status",
+        body={
+            "snippet": {"title": title, "description": desc, "defaultLanguage": "vi"},
+            "status": {"privacyStatus": "public"},
+        },
+    ).execute()
+    return created["id"]
+
 def sync_channel(yt, label):
     ch = yt.channels().list(part="contentDetails", mine=True).execute()
     uploads_id = ch["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
     all_uploads = list_all_playlist_items(yt, uploads_id)
 
-    pl_id = gds.get_or_create_playlist(yt, PLAYLIST_TITLE, PLAYLIST_DESC)
+    pl_id = get_or_create_playlist(yt, PLAYLIST_TITLE, PLAYLIST_DESC)
     time.sleep(3)
 
     chosen_by_sig = {}
