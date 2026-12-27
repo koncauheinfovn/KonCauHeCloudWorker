@@ -12,7 +12,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install dependencies
-        run: pip install -q google-api-python-client google-auth-oauthlib google-auth-httplib2 requests
+        run: pip install -q google-api-python-client google-auth-oauthlib google-auth-httplib2 requests pillow
       - name: Sync unique instrumental videos to playlist
         env:
           GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}

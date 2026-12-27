@@ -61,12 +61,12 @@ def main():
     yt1 = None
     yt2 = None
     try:
-        creds1 = gds.load_creds("token_youtube.json", "YT_TOKEN_JSON")
+        creds1 = gds.load_creds("token_youtube.json", "YOUTUBE_TOKEN_JSON")
         yt1 = gds.build("youtube", "v3", credentials=creds1)
     except Exception as e:
         print(f"[YT1 WARN] {e}")
     try:
-        creds2 = gds.load_creds("token_youtube_2.json", "YT_TOKEN_JSON_2")
+        creds2 = gds.load_creds("token_youtube_2.json", "YOUTUBE_TOKEN_2_JSON")
         yt2 = gds.build("youtube", "v3", credentials=creds2)
     except Exception as e:
         print(f"[YT2 INFO] Không có kênh 2 hoặc chưa cấu hình: {e}")
