@@ -21,7 +21,7 @@ on:
   schedule:
     - cron: "*/5 * * * *"
 concurrency:
-  group: koncauhe-cloud-render
+  group: koncauhe-cloud-render-${{ github.event_name == 'schedule' && 'schedule' || github.run_id }}
   cancel-in-progress: false
 permissions:
   contents: write
