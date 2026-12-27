@@ -1528,7 +1528,14 @@ def main():
                     local_src = tmp_dir / f"src_{vf['name']}"
                     local_short = tmp_dir / f"short_{vf['name']}"
                     log.info("Đang tải bản 9:16 để cắt YouTube Shorts: %s", vf["name"])
-                    download_file(drive, vf["id"], local_src)
+                    try:
+                        download_file(drive, vf["id"], local_src)
+                    except Exception as _dl_err:
+                        _dl_msg = str(_dl_err)
+                        if "404" in _dl_msg or "File not found" in _dl_msg or "notFound" in _dl_msg:
+                            log.warning("Skip YouTube Shorts (9:16 file purged/404): %s (%s) - %s", vf["name"], vf["id"], _dl_err)
+                            continue
+                        raise
                     clip_dur = make_shorts_clip(local_src, local_short)
                     log.info("Đã cắt YouTube Shorts %.1fs: %s", clip_dur, short_title)
 
