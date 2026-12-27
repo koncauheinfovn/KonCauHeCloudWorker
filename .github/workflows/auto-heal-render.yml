@@ -1,0 +1,48 @@
+name: KONCAUHE Auto-Heal Render (AI Self-Fix)
+
+on:
+  workflow_run:
+    workflows:
+      - "KonCauHe 15m Auto Sync (Drive -> YouTube & Facebook)"
+      - "2. KONCAUHE Cloud Render — Full HD 16:9 & 9:16"
+      - "3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)"
+      - "Sync Instrumental YouTube Playlist"
+      - "Sync YouTube Book Playlists (KONCAUHE)"
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      failed_run_id:
+        description: "Run ID cần kiểm tra/sửa lỗi (tùy chọn)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: koncauhe-auto-heal-render
+  cancel-in-progress: false
+
+jobs:
+  auto_heal:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+           (github.event.workflow_run.conclusion == 'failure' &&
+            !contains(github.event.workflow_run.head_commit.message, '[auto-heal]')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run Auto-Heal Engine
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FAILED_RUN_ID: ${{ github.event.workflow_run.id || inputs.failed_run_id }}
+          FAILED_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id || '' }}
+          FAILED_WORKFLOW_NAME: ${{ github.event.workflow_run.name || 'manual-dispatch' }}
+        run: python3 scripts/auto_heal_render.py
