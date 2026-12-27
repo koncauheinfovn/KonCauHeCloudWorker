@@ -24,7 +24,7 @@ def is_valid_instrumental_16x9(title):
     norm = strip_accents(title)
     if "#shorts" in low or "shorts" in norm:
         return False
-    has_inst = ("khong loi" in norm) or ("hoa tau" in norm) or ("instrumental" in norm)
+    has_inst = ("không lời" in low) or ("hòa tấu" in low) or ("instrumental" in low)
     if not has_inst:
         return False
     if "dam bo" in norm or "ky " in norm:
