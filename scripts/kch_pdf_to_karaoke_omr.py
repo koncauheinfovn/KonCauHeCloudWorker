@@ -291,7 +291,7 @@ def render_pdf_pages(pdf_path: str, page_spec: str, out_dir: Path) -> List[str]:
 
 
 def run_audiveris_omr(pngs: Sequence[str], out_dir: Path) -> List[str]:
-    omr_dir = out_dir / "02_omr_mxl"
+    omr_dir = out_dir / "02_omr_musicxml"
     omr_dir.mkdir(parents=True, exist_ok=True)
     audiveris_bin = shutil.which("Audiveris") or shutil.which("audiveris") or "/opt/audiveris/bin/Audiveris"
     if not os.path.exists(audiveris_bin):
@@ -1012,6 +1012,7 @@ def main() -> None:
     ap.add_argument("--pages", default="all")
     ap.add_argument("--title", required=True)
     ap.add_argument("--stanzas-json", default="")
+    ap.add_argument("--arrangement", default="AUTO_FROM_MUSICXML")
     ap.add_argument("--lyrics-file", default="")
     ap.add_argument("--bpm", type=float, default=None)
     ap.add_argument("--min-sec", type=float, default=310.0)
@@ -1079,7 +1080,9 @@ def main() -> None:
         "karaoke_synced_ass": str(ass_path),
         "karaoke_lyrics_timed": timed_json,
     }
-    (out_dir / "KARAOKE_TIMING_MANIFEST.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest_txt = json.dumps(manifest, ensure_ascii=False, indent=2)
+    (out_dir / "KARAOKE_TIMING_MANIFEST.json").write_text(manifest_txt, encoding="utf-8")
+    (out_dir / "karaoke_omr_manifest.json").write_text(manifest_txt, encoding="utf-8")
     print(f"[DONE] {args.title} | {primary_ens.ensemble_id} | use_gong={primary_ens.use_gong} | {primary_total:.2f}s")
 
 
