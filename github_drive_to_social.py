@@ -1010,6 +1010,10 @@ def _kch_norm_key(text: str) -> str:
 
 
 def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
+    # [KCH-PATCH-INSTRUMENTAL-PLAYLIST-FIRST]
+    _kch_probe = ' '.join(str(_v) for _v in locals().values()).lower()
+    if any(_k in _kch_probe for _k in ('instrumental', 'hoa_tau', 'hòa tấu', 'nhac_khong_loi', 'nhạc không lời')):
+        return 'Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE'
     combined = _kch_norm_key(f"{stem} {title} {desc[:400]}")
 
     # 1. Karaoke Thanh Ca -> gom theo Tung Tap (mac dinh Tap 3)
