@@ -1,80 +1,126 @@
-import re
+import os
 import sys
-from pathlib import Path
+import time
+import unicodedata
+from googleapiclient.discovery import build
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import github_drive_to_social as gds
 
-PL_TITLE = "Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE"
+PLAYLIST_TITLE = "Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE"
+PLAYLIST_DESC = (
+    "Tuyển tập những bản hòa tấu nhạc cụ Tây Nguyên không lời độc bản từ KONCAUHE.INFO.VN. "
+    "Mỗi tác phẩm là một giai điệu riêng biệt, không trùng lặp."
+)
 
-def is_instrumental(title: str, desc: str) -> bool:
-    blob = f"{title} {desc}".lower()
-    if "karaoke" in title.lower():
+
+def strip_accents(text):
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+
+def is_valid_instrumental_16x9(title):
+    low = (title or "").lower()
+    norm = strip_accents(title)
+    if "#shorts" in low or "shorts" in norm:
         return False
-    return any(k in blob for k in ("nhạc không lời", "hòa tấu", "hoa tau", "không lời", "instrumental"))
+    has_inst = ("khong loi" in norm) or ("hoa tau" in norm) or ("instrumental" in norm)
+    if not has_inst:
+        return False
+    if "dam bo" in norm or "ky " in norm:
+        return False
+    return True
 
-def norm_track_key(title: str) -> str:
-    t = re.sub(r"[^a-zA-Z0-9\u00C0-\u1EF9]+", " ", (title or "").lower()).strip()
-    t = re.sub(r"\b(tone\s*(goc|gốc|nam|nu|nữ)|\d+)\b", "", t).strip()
-    return re.sub(r"\s+", " ", t)
 
-def sync_channel(yt, label: str):
-    if yt is None:
-        return
-    cache = {}
-    pl_id, pl_title = gds.ensure_book_playlist(yt, "Hoa_Tau_Nhac_Khong_Loi", PL_TITLE, "", cache=cache)
-    if not pl_id:
-        print(f"[{label}] Không tạo/lấy được playlist {PL_TITLE}")
-        return
-    ch = yt.channels().list(part="contentDetails", mine=True).execute()
-    up_pl = ((ch.get("items") or [{}])[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads") or "")
-    if not up_pl:
-        return
-    seen_keys = set()
-    added = 0
+def track_signature(title):
+    norm = strip_accents(title)
+    for key in [
+        "ai ton minh len",
+        "am vang cong chieng",
+        "binh minh dai ngan",
+        "buoc chan nguoi gieo giong",
+        "ai la anh em toi",
+        "ai muon theo ta",
+        "bep lua cao nguyen",
+    ]:
+        if key in norm:
+            return key
+    tokens = [w for w in "".join(c if c.isalnum() else " " for c in norm).split() if len(w) > 2]
+    stop = {"nhac", "khong", "loi", "hoa", "tau", "tay", "nguyen", "koncauhe", "info", "konc", "koncau", "cu", "dieu", "cha", "ong", "the", "ngo", "toi", "bai"}
+    core = [w for w in tokens if w not in stop]
+    return " ".join(core[:5]) or norm[:40]
+
+
+def list_all_playlist_items(yt, playlist_id):
+    items = []
     page_token = None
-    scanned = 0
-    while scanned < 100:
-        res = yt.playlistItems().list(part="snippet", playlistId=up_pl, maxResults=50, pageToken=page_token).execute()
-        for it in res.get("items", []):
-            scanned += 1
-            sn = it.get("snippet") or {}
-            vid = (sn.get("resourceId") or {}).get("videoId") or ""
-            title = sn.get("title") or ""
-            desc = sn.get("description") or ""
-            if not vid or not is_instrumental(title, desc):
-                continue
-            tk = norm_track_key(title)
-            if tk in seen_keys:
-                print(f"[{label}] Bỏ qua bản trùng giai điệu/tên: {title} ({vid})")
-                continue
-            seen_keys.add(tk)
-            try:
-                gds.add_to_playlist(yt, pl_id, vid)
-            except Exception as _err:
-                print("Skip", vid, _err)
-            added += 1
-            print(f"[{label}] Đã đưa vào '{pl_title}': {title} ({vid})")
-        page_token = res.get("nextPageToken")
+    while True:
+        resp = yt.playlistItems().list(
+            part="id,snippet",
+            playlistId=playlist_id,
+            maxResults=50,
+            pageToken=page_token,
+        ).execute()
+        items.extend(resp.get("items", []))
+        page_token = resp.get("nextPageToken")
         if not page_token:
             break
-    print(f"[{label}] Hoàn tất đồng bộ {added} bài nhạc không lời độc bản vào '{pl_title}' ({pl_id}).")
+    return items
+
+
+def sync_channel(yt, label):
+    ch = yt.channels().list(part="contentDetails", mine=True).execute()
+    uploads_id = ch["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    all_uploads = list_all_playlist_items(yt, uploads_id)
+
+    pl_id = gds.get_or_create_playlist(yt, PLAYLIST_TITLE, PLAYLIST_DESC)
+    time.sleep(3)
+
+    chosen_by_sig = {}
+    for it in all_uploads:
+        sn = it.get("snippet", {})
+        title = sn.get("title", "")
+        vid = sn.get("resourceId", {}).get("videoId", "")
+        if not vid or not is_valid_instrumental_16x9(title):
+            continue
+        sig = track_signature(title)
+        if sig not in chosen_by_sig:
+            chosen_by_sig[sig] = (vid, title)
+
+    keep_ids = {v for v, _ in chosen_by_sig.values()}
+
+    existing_items = list_all_playlist_items(yt, pl_id)
+    existing_vids = set()
+    for it in existing_items:
+        item_id = it.get("id")
+        sn = it.get("snippet", {})
+        vid = sn.get("resourceId", {}).get("videoId", "")
+        title = sn.get("title", "")
+        if vid not in keep_ids or vid in existing_vids:
+            yt.playlistItems().delete(id=item_id).execute()
+            print(f"[{label}] Removed invalid/duplicate: {title} ({vid})")
+        else:
+            existing_vids.add(vid)
+
+    for sig, (vid, title) in chosen_by_sig.items():
+        if vid not in existing_vids:
+            try:
+                gds.add_to_playlist(yt, pl_id, vid)
+                print(f"[{label}] Added unique 16:9 [{sig}]: {title} ({vid})")
+            except Exception as err:
+                print(f"[{label}] Skip {vid}: {err}")
+
+    print(f"[{label}] Done: {len(keep_ids)} unique 16:9 tracks in {PLAYLIST_TITLE} ({pl_id})")
+
 
 def main():
-    yt1 = None
-    yt2 = None
-    try:
-        creds1 = gds.load_creds("token_youtube.json", "YOUTUBE_TOKEN_JSON")
-        yt1 = gds.build("youtube", "v3", credentials=creds1)
-    except Exception as e:
-        print(f"[YT1 WARN] {e}")
-    try:
-        creds2 = gds.load_creds("token_youtube_2.json", "YOUTUBE_TOKEN_2_JSON")
-        yt2 = gds.build("youtube", "v3", credentials=creds2)
-    except Exception as e:
-        print(f"[YT2 INFO] Không có kênh 2 hoặc chưa cấu hình: {e}")
-    sync_channel(yt1, "YT1")
-    sync_channel(yt2, "YT2")
+    c1 = gds.load_creds("token_youtube.json", "YOUTUBE_TOKEN_JSON")
+    if c1:
+        sync_channel(build("youtube", "v3", credentials=c1), "YT1")
+    c2 = gds.load_creds("token_youtube_2.json", "YOUTUBE_TOKEN_2_JSON")
+    if c2:
+        sync_channel(build("youtube", "v3", credentials=c2), "YT2")
+
 
 if __name__ == "__main__":
     main()
