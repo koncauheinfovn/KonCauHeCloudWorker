@@ -1329,28 +1329,38 @@ def main():
     id_post_16 = upload_to_drive(drive, post_16_txt, POSTS_FOLDER_ID, "text/plain")
     id_post_9  = upload_to_drive(drive, post_9_txt, POSTS_FOLDER_ID, "text/plain")
     id_post = f"{id_post_16},{id_post_9}"
-    if locals().get("_is_true_karaoke"):
-        _inst_title = f"Nhạc Không Lời Hòa Tấu Tây Nguyên — {entry['name']}"
+    _i16 = locals().get("inst_16x9", "")
+    _bgm_inst = str(locals().get("bgm", "") or "")
+    if (not _i16 or not os.path.exists(_i16)) and args.aspect in ("both", "16:9") and mp4_16x9 and os.path.exists(mp4_16x9) and _bgm_inst and os.path.exists(_bgm_inst):
+        _i16_cand = os.path.join(work, f"{base_name}_INSTRUMENTAL_16x9.mp4")
+        try:
+            import subprocess as _subp
+            _subp.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                "-i", mp4_16x9, "-stream_loop", "-1", "-i", _bgm_inst,
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "384k", "-ar", "48000", "-ac", "2",
+                "-af", "loudnorm=I=-15:TP=-1.5:LRA=11",
+                "-shortest", "-movflags", "+faststart", _i16_cand
+            ], check=True)
+            if os.path.exists(_i16_cand) and os.path.getsize(_i16_cand) > 100000:
+                _i16 = _i16_cand
+                print(f"[INSTRUMENTAL AUTO] Da tao ban Khong Loi 16:9: {os.path.basename(_i16)}")
+        except Exception as _inst_err:
+            print(f"[INSTRUMENTAL AUTO WARN] Khong tao duoc ban Khong Loi 16:9: {_inst_err}")
+    if _i16 and os.path.exists(_i16):
+        _inst_title = f"Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — {entry['name']}"
         _inst_body = (
             _inst_title + chr(10) + chr(10)
-            + "Giai điệu hòa tấu êm dịu, không lời, thích hợp nghe tĩnh tâm, cầu nguyện và thưởng thức âm hưởng núi rừng Tây Nguyên." + chr(10)
+            + "Giai điệu hòa tấu nhạc cụ Tây Nguyên êm dịu, không lời, thích hợp nghe tĩnh tâm, cầu nguyện và thưởng thức âm hưởng đại ngàn." + chr(10)
             + "Sản xuất bởi KONCAUHE.INFO.VN." + chr(10) + chr(10)
-            + "#NhacKhongLoi #HoaTauTayNguyen #ThanhCaKHo #KonCauHe"
+            + "#NhacKhongLoi #HoaTauTayNguyen #NhacCuTayNguyen #KonCauHe"
         )
-        _i16 = locals().get("inst_16x9", "")
-        _i9 = locals().get("inst_9x16", "")
-        if _i16 and os.path.exists(_i16):
-            _inst_txt_16 = os.path.join(work, f"{base_name}_INSTRUMENTAL_16x9.txt")
-            with open(_inst_txt_16, "w", encoding="utf-8") as f:
-                f.write(_inst_body)
-            upload_to_drive(drive, _i16, YT_FOLDER_ID, "video/mp4")
-            upload_to_drive(drive, _inst_txt_16, POSTS_FOLDER_ID, "text/plain")
-        if _i9 and os.path.exists(_i9):
-            _inst_txt_9 = os.path.join(work, f"{base_name}_INSTRUMENTAL_9x16.txt")
-            with open(_inst_txt_9, "w", encoding="utf-8") as f:
-                f.write(_inst_body)
-            upload_to_drive(drive, _i9, FB_FOLDER_ID, "video/mp4")
-            upload_to_drive(drive, _inst_txt_9, POSTS_FOLDER_ID, "text/plain")
+        _inst_txt_16 = os.path.join(work, f"{base_name}_INSTRUMENTAL_16x9.txt")
+        with open(_inst_txt_16, "w", encoding="utf-8") as f:
+            f.write(_inst_body)
+        upload_to_drive(drive, _i16, YT_FOLDER_ID, "video/mp4")
+        upload_to_drive(drive, _inst_txt_16, POSTS_FOLDER_ID, "text/plain")
 
     if target_ky in prog.get("failed_queue", []):
         prog["failed_queue"].remove(target_ky)
