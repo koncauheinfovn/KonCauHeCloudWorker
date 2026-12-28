@@ -100,7 +100,7 @@ def main():
         job_dir = work_root / jpath.stem
         job_dir.mkdir(parents=True, exist_ok=True)
         pdf_local = job_dir / "score.pdf"
-        download_file(svc, job["pdf_file_id"], pdf_local)
+        download_file(svc, job.get("pdf_file_id") or job.get("pdf_drive_id"), pdf_local)
 
         lyrics_local = job_dir / "lyrics_kho.txt"
         lyr = job.get("lyrics_kho") or []
