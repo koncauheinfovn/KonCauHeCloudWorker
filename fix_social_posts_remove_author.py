@@ -646,6 +646,135 @@ def standardize_professional_playlists(yt, channel_name: str):
     print(f"  [STD-PL] === END standardize_professional_playlists for '{channel_name}' ===")
 
 
+KARAOKE_NUM_RE = re.compile(r"(?:^|[\s\|\-–—:(\[_\.])(?:Bài|Bai)\s*0*(\d{1,3})\b", re.IGNORECASE)
+
+
+def extract_karaoke_num(title: str, desc: str = ""):
+    for txt in (title or "", desc or ""):
+        m = KARAOKE_NUM_RE.search(txt)
+        if m:
+            try:
+                num = int(m.group(1))
+                if 1 <= num <= 999:
+                    return num
+            except ValueError:
+                pass
+    return None
+
+
+def normalize_karaoke_title(title: str, bai_num: int) -> str:
+    prefix = f"Bài {bai_num:02d} | "
+    rest = (title or "").strip()
+    rest = strip_author_info(rest)
+    rest = re.sub(r"^[^\wÀ-ỹĐđ\"'(\[ ]+", "", rest).strip()
+    rest = re.sub(r"^(?:Kỳ|Ky|KY|Tập|Tap)\s*0*\d{1,3}\s*[\|\-–—:\.]\s*", "", rest, flags=re.IGNORECASE).strip()
+    rest = re.sub(r"^(?:Bài|Bai)\s*0*\d{1,3}\s*[\|\-–—:\.]?\s*", "", rest, flags=re.IGNORECASE).strip()
+    rest = re.sub(r"^[^\wÀ-ỹĐđ\"'(\[ ]+", "", rest).strip()
+    rest = re.sub(r"^(?:Kỳ|Ky|KY|Tập|Tap)\s*0*\d{1,3}\s*[\|\-–—:\.]\s*", "", rest, flags=re.IGNORECASE).strip()
+    rest = re.sub(r"\s*[\|\-–—,]?\s*(?:Gioan\s+K['’']?\s*Minh|C\.Ss\.R\.?|tác\s*giả\b.*)", "", rest, flags=re.IGNORECASE).strip()
+    rest = re.sub(r"\s{2,}", " ", rest)
+    rest = re.sub(r"^[\|\-–—:,;\.\s]+|[\|\-–—:,;\s]+$", "", rest).strip()
+    full = f"{prefix}{rest}" if rest else f"Bài {bai_num:02d}"
+    if len(full) > 100:
+        full = full[:97].rstrip() + "..."
+    return full
+
+
+def sort_and_number_karaoke_playlist(yt, channel_name: str, channel_id: str = None):
+    print(f"\n  [KARAOKE-PL] === START sort_and_number_karaoke_playlist for '{channel_name}' ===")
+    try:
+        playlists = _fetch_all_playlists(yt)
+    except Exception as e:
+        print(f"  [KARAOKE-PL] [ERROR] Cannot list playlists: {e}")
+        return
+
+    k_pls = [
+        p for p in playlists
+        if re.search(r"Karaoke\s+Thánh\s+Ca\s+K['’']?Ho", p.get("snippet", {}).get("title", ""), re.IGNORECASE)
+    ]
+    if not k_pls:
+        k_pls = [
+            p for p in playlists
+            if re.search(r"karaoke", p.get("snippet", {}).get("title", ""), re.IGNORECASE)
+        ]
+    if not k_pls:
+        print(f"  [KARAOKE-PL] [WARN] No Karaoke playlist found on '{channel_name}'")
+        return
+
+    for pl in k_pls:
+        pl_id = pl["id"]
+        pl_title = pl.get("snippet", {}).get("title", pl_id)
+        print(f"  [KARAOKE-PL] Processing playlist: '{pl_title}' (ID={pl_id})")
+        items = _fetch_playlist_items(yt, pl_id, pl_title)
+        if not items:
+            continue
+        vids = [
+            it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId")
+            for it in items
+        ]
+        video_map = _fetch_video_map(yt, vids, part="status,snippet")
+
+        entries = []
+        for idx, it in enumerate(items):
+            sn_it = it.get("snippet", {})
+            vid = it.get("contentDetails", {}).get("videoId") or sn_it.get("resourceId", {}).get("videoId")
+            v_obj = video_map.get(vid)
+            is_dead, _ = _is_dead_video(sn_it.get("title", ""), vid, v_obj)
+            if is_dead:
+                continue
+            v_sn = v_obj.get("snippet", {})
+            v_title = v_sn.get("title", "")
+            v_desc = v_sn.get("description", "")
+            bai_num = extract_karaoke_num(v_title, v_desc)
+            if bai_num is not None:
+                if not channel_id or v_sn.get("channelId") == channel_id:
+                    new_title = normalize_karaoke_title(v_title, bai_num)
+                    new_desc = strip_author_info(v_desc)
+                    if new_title != v_title or new_desc != v_desc:
+                        print(f"  [KARAOKE-FIX] {vid} | '{v_title}' -> '{new_title}' (desc_changed={new_desc != v_desc})")
+                        if update_yt_video_snippet(yt, v_obj, new_title, new_desc, f"karaoke_B{bai_num:02d}"):
+                            v_sn["title"] = new_title
+                            v_sn["description"] = new_desc
+                entries.append((bai_num, idx, it, v_obj))
+            else:
+                entries.append((9999, idx, it, v_obj))
+
+        if len(entries) >= 2:
+            sorted_entries = sorted(entries, key=lambda x: (x[0], x[1]))
+            current_order = [x[2]["id"] for x in entries]
+            desired_order = [x[2]["id"] for x in sorted_entries]
+            if current_order != desired_order:
+                print(f"  [KARAOKE-REORDER] Reordering '{pl_title}' ({pl_id}) - {len(sorted_entries)} videos")
+                for new_pos, (bai_num, _, it, v_obj) in enumerate(sorted_entries):
+                    item_id = it["id"]
+                    resource_id = it.get("snippet", {}).get("resourceId", {})
+                    vid = resource_id.get("videoId") or v_obj["id"]
+                    v_title = v_obj.get("snippet", {}).get("title", "")
+                    try:
+                        yt.playlistItems().update(
+                            part="snippet",
+                            body={
+                                "id": item_id,
+                                "snippet": {
+                                    "playlistId": pl_id,
+                                    "resourceId": resource_id,
+                                    "position": new_pos,
+                                },
+                            },
+                        ).execute()
+                        print(f"    pos {new_pos:02d}: B{bai_num:02d} ({vid}) | '{v_title}' OK")
+                    except Exception as e:
+                        print(f"    pos {new_pos:02d}: B{bai_num:02d} ({vid}) | '{v_title}' ERROR: {e}")
+            else:
+                print(f"  [KARAOKE-ORDER-OK] '{pl_title}' ({pl_id}) already sorted ({len(sorted_entries)} videos)")
+
+            print(f"  [KARAOKE-FINAL-ORDER] '{pl_title}' ({pl_id}) ({len(sorted_entries)} videos):")
+            for pos, (bai_num, _, it, v_obj) in enumerate(sorted_entries):
+                label = f"B{bai_num:02d}" if bai_num < 9999 else "UNNUM"
+                print(f"    [{pos:02d}] {label} | {v_obj['id']} | {v_obj.get('snippet', {}).get('title', '')}")
+    print(f"  [KARAOKE-PL] === END sort_and_number_karaoke_playlist for '{channel_name}' ===")
+
+
 def process_youtube_channel(ch: dict):
     yt = ch["service"]
     name = ch["name"]
@@ -761,7 +890,8 @@ def process_youtube_channel(ch: dict):
     merge_and_clean_book_playlists(yt, name, ch["channel_id"], karaoke_pl_vids)
     # 5. Standardize professional playlist names (RN KONCAUHE, Karaoke, Hòa Tấu)
     standardize_professional_playlists(yt, name)
-
+# 6. Normalize Karaoke titles (Bai XX | [Song]) and sort ascending
+    sort_and_number_karaoke_playlist(yt, name, ch["channel_id"])
 
 def process_facebook_page(page_name: str, page_id: str, token: str):
     print(f"\n================ FACEBOOK PAGE: {page_name} ({page_id}) ================")
