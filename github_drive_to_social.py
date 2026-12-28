@@ -969,7 +969,19 @@ _KCH_CLOSING_BLESSING = (
 )
 
 _KCH_BOOK_CATALOG = {
-    "Karaoke Thánh Ca K'Ho — KONCAUHE": {
+    "Suy Niệm Lời Chúa & Hạnh Các Thánh": {
+        "aliases": [
+            "suy niem loi chua hanh cac thanh",
+            "suy niem loi chua",
+            "hanh cac thanh",
+            "rn koncauhe",
+            "thanh gioan",
+            "le kinh",
+            "giang le",
+        ],
+        "desc": "Tuyển tập Suy Niệm Lời Chúa & Hạnh Các Thánh do hệ thống KONCAUHE.INFO.VN biên tập và phát hành. " + _KCH_CLOSING_BLESSING + " #SuyNiemLoiChua #HanhCacThanh #KonCauHe #KonCauHeInfoVn",
+    },
+    "Karaoke Thánh Ca K'Ho ": {
         "aliases": [
             "karaoke thanh ca k ho koncauhe",
             "karaoke thanh ca k ho jongro yang",
@@ -1106,14 +1118,20 @@ def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
     # [KCH-PATCH-INSTRUMENTAL-PLAYLIST-FIRST]
     _kch_probe = ' '.join(str(_v) for _v in locals().values()).lower()
     if any(_k in _kch_probe for _k in ('instrumental', 'hoa_tau', 'hòa tấu', 'nhac_khong_loi', 'nhạc không lời')):
-        return 'Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE'
+        return 'Hòa Tấu Nhạc Cụ Tây Nguyên'
     combined = _kch_norm_key(f"{stem} {title} {desc[:400]}")
+    # [KCH-LOCK-NO-RAW-STEM] Never return technical stems (KCH ... BOOK..., RN KONCAUHE ..., — KONCAUHE)
+    _stem_title_up = f"{stem} {title}".upper()
+    if re.search(r"BOOK\s*0*1\b", _stem_title_up) or re.search(r"(?:^|\b)KCH[\s_]+\d{8}.*BOOK", _stem_title_up):
+        return "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)"
+    if str(stem or "").strip().upper().startswith(("RN_", "RN ")) or any(k in combined for k in ("thanh gioan", "le kinh", "suy niem", "hanh cac thanh", "giang le")):
+        return "Suy Niệm Lời Chúa & Hạnh Các Thánh"
 
     # 1. Karaoke Thanh Ca -> gom theo Tung Tap (mac dinh Tap 3)
     if any(k in combined for k in (
         "karaoke", "jongro", "jong ro", "ca tung chua", "thanh ca", "tap3 bai", "tap4 bai"
     )):
-        return "Karaoke Thánh Ca K'Ho — KONCAUHE"
+        return "Karaoke Thánh Ca K'Ho"
 
     # 2. Tieu thuyet Dieu Cha Ong Khong The Ngo Toi
     if any(k in combined for k in ("dieu cha ong", "kien toan niem tin", "tieu thuyet")):
@@ -1788,7 +1806,7 @@ if __name__ == "__main__":
     main()
 
 # >>> KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_START >>>
-KCH_INSTRUMENTAL_PL_TITLE = "Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — KONCAUHE"
+KCH_INSTRUMENTAL_PL_TITLE = "Hòa Tấu Nhạc Cụ Tây Nguyên"
 KCH_INSTRUMENTAL_PL_DESC = (
     "Tuyển tập các bản Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời độc bản (đàn T'rưng, sáo trúc, "
     "đàn đá, cồng chiêng, trống Hơgơr) giúp quý khán thính giả lắng đọng tâm hồn, tĩnh tâm và cầu nguyện mỗi ngày.\n\n"
