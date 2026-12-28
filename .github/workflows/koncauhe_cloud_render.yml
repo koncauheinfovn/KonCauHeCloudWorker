@@ -18,6 +18,21 @@ on:
         description: "Chế độ chạy song song (auto, SCHEDULE_16SLOTS, RENDER_NOW, KARAOKE, AUDIOSTORY)"
         required: false
         default: "auto"
+      target_json_name:
+        description: "Ten file JSON cu the tren Drive (de trong = tu quet hang doi)"
+        required: false
+        default: ""
+        type: string
+      target_json_drive_id:
+        description: "Google Drive File ID cua JSON can render rieng"
+        required: false
+        default: ""
+        type: string
+      auto_publish:
+        description: "Tu dong xuat ban len YouTube/Facebook sau khi render"
+        required: false
+        default: true
+        type: boolean
   schedule:
     - cron: "*/5 * * * *"
 concurrency:
@@ -25,6 +40,11 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: write
+env:
+  TARGET_JSON_NAME: ${{ inputs.target_json_name || '' }}
+  TARGET_JSON_DRIVE_ID: ${{ inputs.target_json_drive_id || '' }}
+  AUTO_PUBLISH: ${{ inputs.auto_publish != false }}
+
 jobs:
   cloud-render:
     runs-on: ubuntu-latest
