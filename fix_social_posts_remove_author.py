@@ -34,6 +34,12 @@ FORCE_EP_NUM_MAP = {
 
 IGNORE_PLAYLIST_RE = re.compile(r"(Karaoke|Font|Hướng\s*dẫn)", re.IGNORECASE)
 BOOK_PLAYLIST_RE = re.compile(r"(Điều\s*Cha\s*Ông|Tiểu\s*Thuyết)", re.IGNORECASE)
+MAIN_BOOK_PLAYLIST_RE = re.compile(r"Điều\s*Cha\s*Ông\s*Không\s*Thể\s*Ngờ\s*Tới", re.IGNORECASE)
+DUP_BOOK_PLAYLIST_RE = re.compile(
+    r"(Điều\s*Cha\s*Ông|Đấng\s*Emmanuel|Đấng\s*từ\s*trời|Kỳ\s*0*27\b)",
+    re.IGNORECASE,
+)
+KY27_RE = re.compile(r"(?:^|[\s\|\-–—:(\[])(?:Kỳ|Ky|KY|Tập|Tap)\s*0*27\b", re.IGNORECASE)
 TITLE_EP_PREFIX_RE = re.compile(r"^Kỳ\s+\d+\s*\|\s*", re.IGNORECASE)
 
 AUTHOR_CHECK_RE = re.compile(
@@ -55,6 +61,8 @@ EPISODE_STRIP_RE = re.compile(
     r"(?:[\|\-–—:,]\s*)?(?:Kỳ|Ky|KY|Tập|Tap)\s*0*\d{1,3}\s*(?:[\|\-–—:,]\s*)?",
     re.IGNORECASE,
 )
+
+DEAD_TITLES = {"deleted video", "private video"}
 
 
 def _creds_from_json_str(raw: str):
@@ -234,6 +242,361 @@ def update_yt_video_snippet(yt, video_item: dict, new_title: str, new_desc: str,
         return False
 
 
+def _fetch_all_playlists(yt):
+    playlists = []
+    page_token = None
+    while True:
+        resp = yt.playlists().list(
+            part="snippet,contentDetails",
+            mine=True,
+            maxResults=50,
+            pageToken=page_token,
+        ).execute()
+        playlists.extend(resp.get("items", []))
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+    return playlists
+
+
+def _fetch_playlist_items(yt, pl_id: str, pl_title: str = ""):
+    items = []
+    page_token = None
+    while True:
+        try:
+            resp = yt.playlistItems().list(
+                part="snippet,contentDetails",
+                playlistId=pl_id,
+                maxResults=50,
+                pageToken=page_token,
+            ).execute()
+            items.extend(resp.get("items", []))
+            page_token = resp.get("nextPageToken")
+            if not page_token or len(items) >= 200:
+                break
+        except Exception as e:
+            print(f"  [WARN] Cannot list playlistItems for '{pl_title}' ({pl_id}): {e}")
+            break
+    return items
+
+
+def _fetch_video_map(yt, video_ids, part="status,snippet"):
+    unique_ids = []
+    seen = set()
+    for vid in video_ids:
+        if vid and vid not in seen:
+            seen.add(vid)
+            unique_ids.append(vid)
+    vmap = {}
+    for i in range(0, len(unique_ids), 50):
+        batch = unique_ids[i:i + 50]
+        try:
+            v_res = yt.videos().list(part=part, id=",".join(batch)).execute()
+            for v in v_res.get("items", []):
+                vmap[v["id"]] = v
+        except Exception as e:
+            print(f"  [WARN] videos.list batch error: {e}")
+    return vmap
+
+
+def _is_dead_video(it_title: str, vid: str, v_obj):
+    t_low = (it_title or "").strip().lower()
+    if t_low in DEAD_TITLES:
+        return True, f"playlistItem title='{it_title}'"
+    if not vid or v_obj is None:
+        return True, "video not found via videos.list"
+    st = v_obj.get("status", {}) or {}
+    privacy = (st.get("privacyStatus") or "").lower()
+    upload_st = (st.get("uploadStatus") or "").lower()
+    if upload_st in ("deleted", "rejected", "failed"):
+        return True, f"uploadStatus={upload_st}"
+    if privacy == "private":
+        return True, "privacyStatus=private"
+    return False, ""
+
+
+def merge_and_clean_book_playlists(yt, channel_name: str, channel_id: str = None, karaoke_pl_vids=None):
+    print(f"\n  [MERGE-CLEAN] === START merge_and_clean_book_playlists for '{channel_name}' ===")
+    karaoke_pl_vids = set(karaoke_pl_vids or [])
+
+    try:
+        playlists = _fetch_all_playlists(yt)
+    except Exception as e:
+        print(f"  [MERGE-CLEAN] [ERROR] Cannot list playlists: {e}")
+        return None
+
+    print(f"  [MERGE-CLEAN] Total playlists on '{channel_name}': {len(playlists)}")
+    pl_entries = []
+    for pl in playlists:
+        pl_id = pl["id"]
+        pl_title = pl.get("snippet", {}).get("title", pl_id)
+        item_count = pl.get("contentDetails", {}).get("itemCount", 0)
+        items = _fetch_playlist_items(yt, pl_id, pl_title)
+        print(f"    - Playlist: '{pl_title}' | ID={pl_id} | declared_count={item_count} | fetched={len(items)}")
+        pl_entries.append({
+            "id": pl_id,
+            "title": pl_title,
+            "declared_count": item_count,
+            "items": items,
+        })
+        if re.search(r"karaoke", pl_title, re.IGNORECASE):
+            for it in items:
+                vid = it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId")
+                if vid:
+                    karaoke_pl_vids.add(vid)
+
+    # Identify main book playlist containing "Điều Cha Ông Không Thể Ngờ Tới"
+    candidates = [
+        p for p in pl_entries
+        if not IGNORE_PLAYLIST_RE.search(p["title"]) and MAIN_BOOK_PLAYLIST_RE.search(p["title"])
+    ]
+    if not candidates:
+        candidates = [
+            p for p in pl_entries
+            if not IGNORE_PLAYLIST_RE.search(p["title"]) and BOOK_PLAYLIST_RE.search(p["title"])
+        ]
+    if not candidates:
+        candidates = [
+            p for p in pl_entries
+            if p["id"].startswith("PLZ7KsLwdktwE") or p["id"].startswith("PLSJ3IQ5G5dPM")
+        ]
+
+    if not candidates:
+        print(f"  [MERGE-CLEAN] [WARN] No main book playlist found on '{channel_name}'!")
+        return None
+
+    candidates.sort(key=lambda p: (len(p["items"]), p["declared_count"]), reverse=True)
+    main_pl = candidates[0]
+    main_pl_id = main_pl["id"]
+    main_pl_title = main_pl["title"]
+    print(f"  [MERGE-CLEAN] MAIN BOOK PLAYLIST: '{main_pl_title}' (ID={main_pl_id}, items={len(main_pl['items'])})")
+
+    # Gather all video IDs across all non-ignored playlists
+    all_vids = []
+    for p in pl_entries:
+        if IGNORE_PLAYLIST_RE.search(p["title"]) and p["id"] != main_pl_id:
+            continue
+        for it in p["items"]:
+            vid = it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId")
+            if vid:
+                all_vids.append(vid)
+    video_map = _fetch_video_map(yt, all_vids, part="status,snippet")
+
+    # Track existing valid videoIds currently in main playlist
+    main_existing_vids = set()
+    for it in main_pl["items"]:
+        sn_it = it.get("snippet", {})
+        vid = it.get("contentDetails", {}).get("videoId") or sn_it.get("resourceId", {}).get("videoId")
+        is_dead, _ = _is_dead_video(sn_it.get("title", ""), vid, video_map.get(vid))
+        if vid and not is_dead:
+            main_existing_vids.add(vid)
+
+    # Find duplicate/new playlists containing Kỳ 27 or related book title
+    dup_playlists = []
+    for p in pl_entries:
+        if p["id"] == main_pl_id:
+            continue
+        if IGNORE_PLAYLIST_RE.search(p["title"]):
+            continue
+        title_match = bool(DUP_BOOK_PLAYLIST_RE.search(p["title"]))
+        has_ky27_video = False
+        for it in p["items"]:
+            sn_it = it.get("snippet", {})
+            vid = it.get("contentDetails", {}).get("videoId") or sn_it.get("resourceId", {}).get("videoId")
+            v_obj = video_map.get(vid)
+            vt = v_obj.get("snippet", {}).get("title", "") if v_obj else sn_it.get("title", "")
+            vd = v_obj.get("snippet", {}).get("description", "") if v_obj else sn_it.get("description", "")
+            if KY27_RE.search(vt) or KY27_RE.search(vd):
+                has_ky27_video = True
+                break
+        if title_match or has_ky27_video:
+            dup_playlists.append((p, title_match, has_ky27_video))
+
+    print(f"  [MERGE-CLEAN] Found {len(dup_playlists)} duplicate/secondary book playlist(s)")
+    for p, t_match, k27_match in dup_playlists:
+        dup_id = p["id"]
+        dup_title = p["title"]
+        dup_items = p["items"]
+        print(
+            f"  [MERGE-CLEAN] DUP PLAYLIST FOUND: '{dup_title}' | ID={dup_id} | "
+            f"video_count={len(dup_items)} (title_match={t_match}, has_ky27={k27_match})"
+        )
+        all_valid_moved = True
+        for it in dup_items:
+            sn_it = it.get("snippet", {})
+            vid = it.get("contentDetails", {}).get("videoId") or sn_it.get("resourceId", {}).get("videoId")
+            it_title = sn_it.get("title", "")
+            v_obj = video_map.get(vid)
+            is_dead, dead_reason = _is_dead_video(it_title, vid, v_obj)
+            if is_dead:
+                print(f"    [DUP-SKIP-DEAD] item={it.get('id')} vid={vid} title='{it_title}' ({dead_reason})")
+                continue
+
+            v_sn = v_obj.get("snippet", {})
+            v_title = v_sn.get("title", "")
+            v_desc = v_sn.get("description", "")
+
+            if vid not in main_existing_vids:
+                try:
+                    yt.playlistItems().insert(
+                        part="snippet",
+                        body={
+                            "snippet": {
+                                "playlistId": main_pl_id,
+                                "resourceId": {
+                                    "kind": "youtube#video",
+                                    "videoId": vid,
+                                },
+                            }
+                        },
+                    ).execute()
+                    main_existing_vids.add(vid)
+                    print(f"    [DUP-MOVED] vid={vid} title='{v_title}' -> ADDED to main playlist {main_pl_id}")
+                except Exception as e:
+                    all_valid_moved = False
+                    print(f"    [DUP-MOVE-ERROR] vid={vid} title='{v_title}' -> ERROR: {e}")
+            else:
+                print(f"    [DUP-ALREADY-IN-MAIN] vid={vid} title='{v_title}'")
+
+            # Strip author info & normalize episode title
+            if vid not in STRIP_EP_PREFIX_IDS and vid not in karaoke_pl_vids and "karaoke" not in v_title.lower():
+                if not channel_id or v_sn.get("channelId") == channel_id:
+                    ep_num = FORCE_EP_NUM_MAP.get(vid) or extract_episode_num(v_title, v_desc)
+                    if ep_num is not None:
+                        new_title = normalize_episode_title(v_title, ep_num)
+                        new_desc = strip_author_info(v_desc)
+                        if new_title != v_title or new_desc != v_desc:
+                            print(f"    [DUP-FIX-META] vid={vid} | '{v_title}' -> '{new_title}' (desc_changed={new_desc != v_desc})")
+                            if update_yt_video_snippet(yt, v_obj, new_title, new_desc, f"merge_K{ep_num:02d}"):
+                                v_sn["title"] = new_title
+                                v_sn["description"] = new_desc
+
+        if all_valid_moved:
+            print(f"  [MERGE-CLEAN] DELETING duplicate playlist: '{dup_title}' | ID={dup_id} | videos_before_delete={len(dup_items)}")
+            try:
+                yt.playlists().delete(id=dup_id).execute()
+                print(f"  [MERGE-CLEAN] [DELETED-PLAYLIST-OK] '{dup_title}' (ID={dup_id})")
+            except Exception as e:
+                print(f"  [MERGE-CLEAN] [DELETED-PLAYLIST-ERROR] '{dup_title}' (ID={dup_id}): {e}")
+        else:
+            print(f"  [MERGE-CLEAN] [SKIP-DELETE-PLAYLIST] '{dup_title}' (ID={dup_id}) because some videos failed to move")
+
+    # Reload main playlist from live API for complete dead/duplicate removal, normalization & sorting
+    print(f"  [MERGE-CLEAN] Reloading main playlist '{main_pl_title}' ({main_pl_id})...")
+    main_items = _fetch_playlist_items(yt, main_pl_id, main_pl_title)
+    main_vids = [
+        it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId")
+        for it in main_items
+    ]
+    video_map = _fetch_video_map(yt, main_vids, part="status,snippet")
+
+    surviving_items = []
+    seen_main_vids = set()
+    deleted_dead_count = 0
+    deleted_dup_count = 0
+
+    for idx, it in enumerate(main_items):
+        item_id = it["id"]
+        sn_it = it.get("snippet", {})
+        vid = it.get("contentDetails", {}).get("videoId") or sn_it.get("resourceId", {}).get("videoId")
+        it_title = sn_it.get("title", "")
+        v_obj = video_map.get(vid)
+        is_dead, dead_reason = _is_dead_video(it_title, vid, v_obj)
+
+        if is_dead:
+            print(f"  [MAIN-DEL-DEAD] item_id={item_id} | vid={vid} | title='{it_title}' | reason={dead_reason}")
+            try:
+                yt.playlistItems().delete(id=item_id).execute()
+                deleted_dead_count += 1
+                print(f"    -> DELETED OK")
+            except Exception as e:
+                print(f"    -> DELETE ERROR: {e}")
+            continue
+
+        if vid in seen_main_vids:
+            v_title = v_obj.get("snippet", {}).get("title", it_title)
+            print(f"  [MAIN-DEL-DUP] item_id={item_id} | vid={vid} | title='{v_title}' (duplicate videoId)")
+            try:
+                yt.playlistItems().delete(id=item_id).execute()
+                deleted_dup_count += 1
+                print(f"    -> DELETED OK")
+            except Exception as e:
+                print(f"    -> DELETE ERROR: {e}")
+            continue
+
+        seen_main_vids.add(vid)
+        surviving_items.append((idx, it, v_obj))
+
+    print(
+        f"  [MERGE-CLEAN] Cleanup summary for '{main_pl_title}' ({main_pl_id}): "
+        f"deleted_dead={deleted_dead_count}, deleted_dup={deleted_dup_count}, remaining={len(surviving_items)}"
+    )
+
+    # Normalize titles & descriptions of all remaining book videos, then collect for sorting
+    ep_entries = []
+    non_ep_entries = []
+    for idx, it, v_obj in surviving_items:
+        vid = v_obj["id"]
+        v_sn = v_obj.get("snippet", {})
+        v_title = v_sn.get("title", "")
+        v_desc = v_sn.get("description", "")
+
+        if vid in STRIP_EP_PREFIX_IDS or vid in karaoke_pl_vids or "karaoke" in v_title.lower():
+            non_ep_entries.append((idx, it, v_obj))
+            continue
+
+        ep_num = FORCE_EP_NUM_MAP.get(vid) or extract_episode_num(v_title, v_desc)
+        if ep_num is not None:
+            if not channel_id or v_sn.get("channelId") == channel_id:
+                new_title = normalize_episode_title(v_title, ep_num)
+                new_desc = strip_author_info(v_desc)
+                if new_title != v_title or new_desc != v_desc:
+                    print(f"  [MAIN-EP-FIX] {vid} | '{v_title}' -> '{new_title}' (desc_changed={new_desc != v_desc})")
+                    if update_yt_video_snippet(yt, v_obj, new_title, new_desc, f"main_K{ep_num:02d}"):
+                        v_sn["title"] = new_title
+                        v_sn["description"] = new_desc
+            ep_entries.append((ep_num, idx, it, v_obj))
+        else:
+            non_ep_entries.append((idx, it, v_obj))
+
+    if len(ep_entries) >= 2:
+        sorted_entries = sorted(ep_entries, key=lambda x: (x[0], x[1]))
+        current_order = [x[2]["id"] for x in ep_entries]
+        desired_order = [x[2]["id"] for x in sorted_entries]
+        if current_order != desired_order:
+            print(f"  [MAIN-REORDER] Reordering '{main_pl_title}' ({main_pl_id}) - {len(sorted_entries)} episode videos")
+            for new_pos, (ep_num, _, it, v_obj) in enumerate(sorted_entries):
+                item_id = it["id"]
+                resource_id = it.get("snippet", {}).get("resourceId", {})
+                vid = resource_id.get("videoId") or v_obj["id"]
+                v_title = v_obj.get("snippet", {}).get("title", "")
+                try:
+                    yt.playlistItems().update(
+                        part="snippet",
+                        body={
+                            "id": item_id,
+                            "snippet": {
+                                "playlistId": main_pl_id,
+                                "resourceId": resource_id,
+                                "position": new_pos,
+                            },
+                        },
+                    ).execute()
+                    print(f"    pos {new_pos:02d}: K{ep_num:02d} ({vid}) | '{v_title}' OK")
+                except Exception as e:
+                    print(f"    pos {new_pos:02d}: K{ep_num:02d} ({vid}) | '{v_title}' ERROR: {e}")
+        else:
+            print(f"  [MAIN-ORDER-OK] '{main_pl_title}' ({main_pl_id}) already sorted ({len(sorted_entries)} eps):")
+
+        # Print complete final order for verification
+        print(f"  [MAIN-FINAL-ORDER] '{main_pl_title}' ({main_pl_id}) ({len(sorted_entries)} episodes):")
+        for pos, (ep_num, _, it, v_obj) in enumerate(sorted_entries):
+            print(f"    [{pos:02d}] K{ep_num:02d} | {v_obj['id']} | {v_obj.get('snippet', {}).get('title', '')}")
+
+    print(f"  [MERGE-CLEAN] === END merge_and_clean_book_playlists for '{channel_name}' ===")
+    return main_pl_id
+
+
 def process_youtube_channel(ch: dict):
     yt = ch["service"]
     name = ch["name"]
@@ -258,7 +621,7 @@ def process_youtube_channel(ch: dict):
     # Load all playlists first so Karaoke playlist items are also fetched and cleaned
     playlists = []
     try:
-        playlists = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute().get("items", [])
+        playlists = _fetch_all_playlists(yt)
     except Exception as e:
         print(f"  [WARN] Cannot list playlists: {e}")
 
@@ -269,23 +632,7 @@ def process_youtube_channel(ch: dict):
     for pl in playlists:
         pl_id = pl["id"]
         pl_title = pl.get("snippet", {}).get("title", pl_id)
-        items = []
-        page_token = None
-        while True:
-            try:
-                resp = yt.playlistItems().list(
-                    part="snippet,contentDetails",
-                    playlistId=pl_id,
-                    maxResults=50,
-                    pageToken=page_token,
-                ).execute()
-                items.extend(resp.get("items", []))
-                page_token = resp.get("nextPageToken")
-                if not page_token or len(items) >= 200:
-                    break
-            except Exception as e:
-                print(f"  [WARN] Cannot list playlistItems for '{pl_title}': {e}")
-                break
+        items = _fetch_playlist_items(yt, pl_id, pl_title)
         playlist_data.append((pl_id, pl_title, items))
         is_karaoke_pl = bool(re.search(r"karaoke", pl_title, re.IGNORECASE))
         for it in items:
@@ -296,15 +643,7 @@ def process_youtube_channel(ch: dict):
                 if vid not in target_vids:
                     target_vids.append(vid)
 
-    video_map = {}
-    for i in range(0, len(target_vids), 50):
-        batch = target_vids[i:i + 50]
-        try:
-            v_res = yt.videos().list(part="snippet", id=",".join(batch)).execute()
-            for v in v_res.get("items", []):
-                video_map[v["id"]] = v
-        except Exception as e:
-            print(f"  [WARN] videos.list batch error: {e}")
+    video_map = _fetch_video_map(yt, target_vids, part="snippet")
 
     # 1. Strip mistakenly added "Kỳ XX | " prefix from Karaoke videos and O1fBf_ONaFg
     for vid, v in video_map.items():
@@ -369,75 +708,8 @@ def process_youtube_channel(ch: dict):
             else:
                 print(f"  [YT-CHECK] {vid} (K26={is_k26}) | desc already clean")
 
-    # 4. Book playlists only: normalize episode titles and reorder ascending
-    for pl_id, pl_title, items in playlist_data:
-        if not items:
-            continue
-        if IGNORE_PLAYLIST_RE.search(pl_title):
-            print(f"  [YT-PLAYLIST-SKIP] '{pl_title}' ({pl_id}) - ignored (Karaoke/Font/Hướng dẫn)")
-            continue
-
-        is_book_pl = bool(BOOK_PLAYLIST_RE.search(pl_title)) or (pl_id == "PLZ7KsLwdktwE")
-        ep_entries = []
-        for idx, it in enumerate(items):
-            sn_it = it.get("snippet", {})
-            vid = it.get("contentDetails", {}).get("videoId") or sn_it.get("resourceId", {}).get("videoId")
-            v = video_map.get(vid)
-            v_title = (v.get("snippet", {}).get("title", "") if v else sn_it.get("title", ""))
-            v_desc = (v.get("snippet", {}).get("description", "") if v else sn_it.get("description", ""))
-
-            if vid in STRIP_EP_PREFIX_IDS or vid in karaoke_pl_vids or ("karaoke" in v_title.lower()):
-                continue
-
-            if vid in FORCE_EP_NUM_MAP:
-                ep_num = FORCE_EP_NUM_MAP[vid]
-            elif is_book_pl:
-                ep_num = extract_episode_num(v_title, v_desc)
-            else:
-                # For non-book playlists, only touch videos that already have "Kỳ \d+" in their own title
-                ep_num = extract_title_ky_num(v_title)
-
-            if ep_num is not None:
-                if v and v.get("snippet", {}).get("channelId") == ch["channel_id"]:
-                    new_title = normalize_episode_title(v_title, ep_num)
-                    new_desc = strip_author_info(v_desc)
-                    if new_title != v_title or new_desc != v_desc:
-                        print(f"  [YT-EP-FIX] {vid} | '{v_title}' -> '{new_title}' (desc_changed={new_desc != v_desc})")
-                        if update_yt_video_snippet(yt, v, new_title, new_desc, f"renumber_K{ep_num:02d}"):
-                            v["snippet"]["title"] = new_title
-                            v["snippet"]["description"] = new_desc
-                ep_entries.append((ep_num, idx, it))
-
-        if len(ep_entries) >= 2:
-            sorted_entries = sorted(ep_entries, key=lambda x: (x[0], x[1]))
-            current_order = [x[2]["id"] for x in ep_entries]
-            desired_order = [x[2]["id"] for x in sorted_entries]
-            if current_order != desired_order or pl_id == "PLZ7KsLwdktwE":
-                if current_order != desired_order:
-                    print(f"  [YT-PLAYLIST-REORDER] '{pl_title}' ({pl_id}) - {len(sorted_entries)} episode videos")
-                    for new_pos, (ep_num, _, it) in enumerate(sorted_entries):
-                        item_id = it["id"]
-                        resource_id = it.get("snippet", {}).get("resourceId", {})
-                        try:
-                            yt.playlistItems().update(
-                                part="snippet",
-                                body={
-                                    "id": item_id,
-                                    "snippet": {
-                                        "playlistId": pl_id,
-                                        "resourceId": resource_id,
-                                        "position": new_pos,
-                                    },
-                                },
-                            ).execute()
-                            print(f"    pos {new_pos}: K{ep_num:02d} ({resource_id.get('videoId')}) OK")
-                        except Exception as e:
-                            print(f"    pos {new_pos}: K{ep_num:02d} ({resource_id.get('videoId')}) ERROR: {e}")
-                else:
-                    order_str = ", ".join(f"K{ep:02d}:{it.get('snippet', {}).get('resourceId', {}).get('videoId')}" for ep, _, it in sorted_entries)
-                    print(f"  [YT-PLAYLIST-OK] '{pl_title}' ({pl_id}) already sorted ({len(sorted_entries)} eps): [{order_str}]")
-        else:
-            print(f"  [YT-PLAYLIST-INFO] '{pl_title}' ({pl_id}) - {len(ep_entries)} episode videos (no reorder needed)")
+    # 4. Merge & clean duplicate book playlists (Kỳ 27), remove dead/dup items, normalize & reorder main book playlist
+    merge_and_clean_book_playlists(yt, name, ch["channel_id"], karaoke_pl_vids)
 
 
 def process_facebook_page(page_name: str, page_id: str, token: str):
