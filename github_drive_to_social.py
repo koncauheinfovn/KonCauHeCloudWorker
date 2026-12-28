@@ -514,7 +514,11 @@ def _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num=None):
         plat, u_str, soc = str(platform or "").lower(), str(url or ""), {}
         if "youtube" in plat and "short" not in plat:
             m = re.search(r"(?:youtu\.be/|v=)([A-Za-z0-9_-]{6,})", u_str)
-            soc["youtube_16x9"] = {"video_id": m.group(1) if m else "", "url": u_str, "page_id": "", "metrics": {"views": 0, "likes": 0, "comments": 0}}
+            vid_val = m.group(1) if m else ""
+            if "ch2" in plat or "giữa đại ngàn" in plat or "giua dai ngan" in plat or "kenh 2" in plat or "kênh 2" in plat:
+                soc["youtube_16x9_ch2"] = {"video_id": vid_val, "url": u_str, "page_id": "UCa8V_vrH51GOziSR9j4vPfg", "metrics": {"views": 0, "likes": 0, "comments": 0}}
+            else:
+                soc["youtube_16x9"] = {"video_id": vid_val, "url": u_str, "page_id": "UC41aaz97RlfAu-xKMGzFmfQ", "metrics": {"views": 0, "likes": 0, "comments": 0}}
         elif "facebook" in plat:
             for part in u_str.split("|"):
                 pl = part.lower()
@@ -522,9 +526,9 @@ def _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num=None):
                 mv = re.search(r"/videos/(\d+)|video_id=(\d+)|(\d{8,})", part)
                 vid = (mv.group(1) or mv.group(2) or mv.group(3)) if mv else ""
                 p_url = mu.group(1).strip() if mu else part.strip()
-                if "kon cau he" in pl or "koncauhe" in pl:
+                if "kon cau he" in pl or "koncauhe" in pl or globals().get("_FB_PID_1", "") in part:
                     soc["facebook_koncauhe"] = {"video_id": vid, "url": p_url, "page_id": globals().get("_FB_PID_1", ""), "metrics": {"views": 0, "likes": 0, "comments": 0}}
-                elif "da dong" in pl or "dadong" in pl or "d\u00e0 d\u1eddn" in pl:
+                elif "da dong" in pl or "dadong" in pl or "dà dờn" in pl or globals().get("_FB_PID_2", "") in part:
                     soc["facebook_dadong"] = {"video_id": vid, "url": p_url, "page_id": globals().get("_FB_PID_2", ""), "metrics": {"views": 0, "likes": 0, "comments": 0}}
         rec = register_published_video(drive, DEFAULT_QUEUE_FOLDER_ID, {"stem": stem, "ky": ky_num, "title": str(stem or ""), "mode": os.getenv("KCH_MODE", "publish"), "status": "PUBLISHED", "environment": {"gh_repo": os.getenv("GITHUB_REPOSITORY", ""), "gh_run_id": os.getenv("GITHUB_RUN_ID", ""), "gh_workflow": os.getenv("GITHUB_WORKFLOW", "")}, "social_publications": soc, "artifacts_manifest": {"drive_json_file_id": os.getenv("KCH_DRIVE_JSON_FILE_ID", ""), "drive_assets_folder_id": os.getenv("KCH_DRIVE_ASSETS_FOLDER_ID", ""), "drive_output_file_ids": [file_id] if file_id else [], "github_run_id": os.getenv("GITHUB_RUN_ID", "")}})
         return str(rec.get("kch_video_id") or "")
@@ -532,62 +536,307 @@ def _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num=None):
         log.warning("[LEDGER WARN] %s", _le)
         return ""
 
-# === KCH_SOCIAL_HISTORY_CLEANUP_V2_START ===
+# === KCH_PUBLISHER_GUARD_V3_START ===
+_KCH_QUEUE_FOLDER_ID = "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
+_KCH_DEST_KEYS = ("yt_ch1", "yt_ch2", "fb_koncauhe", "fb_dadong", "yt_shorts_ch1", "yt_shorts_ch2")
+_KCH_DEFERRED_TRASH_9X16 = []
+
+
+def _kch_norm_stem(name: str) -> str:
+    s = re.sub(r"\.(mp4|txt|json)$", "", str(name or "").strip(), flags=re.I)
+    s = re.sub(r"_(16x9|9x16|shorts|reels)$", "", s, flags=re.I)
+    return s.lower()
+
+
+def _kch_dest_key(stem: str) -> str:
+    return _kch_norm_stem(stem)
+
+
+def _kch_is_blocked_media(filename: str) -> bool:
+    fn = str(filename or "").strip()
+    if not fn or not fn.lower().endswith(".mp4"):
+        return True
+    return fn.upper().startswith(("RECALLED_", "DONE_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "TRASH_", "TMP_"))
+
+
+def _kch_ensure_dest_locks(data: dict) -> dict:
+    if not isinstance(data, dict):
+        data = {}
+    dl = data.get("dest_locks")
+    need_migrate = not isinstance(dl, dict) or not any(dl.get(k) for k in _KCH_DEST_KEYS)
+    if not isinstance(dl, dict):
+        dl = {}
+    for k in _KCH_DEST_KEYS:
+        vals = dl.get(k)
+        dl[k] = list(dict.fromkeys(str(x).strip().lower() for x in (vals or []) if str(x).strip()))
+    if need_migrate:
+        for rec in (data.get("records") or []):
+            st = str(rec.get("stem") or "").strip()
+            if not st:
+                continue
+            dk = _kch_dest_key(st)
+            plat = str(rec.get("platform") or "").lower()
+            url = str(rec.get("url") or "").lower()
+            dest = str(rec.get("dest") or "").strip().lower()
+            if dest in dl:
+                if dk not in dl[dest]:
+                    dl[dest].append(dk)
+                continue
+            if "youtube" in plat and "short" in plat:
+                tkey = "yt_shorts_ch2" if ("ch2" in plat or "giữa đại ngàn" in plat or "giua dai ngan" in plat) else "yt_shorts_ch1"
+                if dk not in dl[tkey]:
+                    dl[tkey].append(dk)
+            elif "youtube" in plat:
+                tkey = "yt_ch2" if ("ch2" in plat or "giữa đại ngàn" in plat or "giua dai ngan" in plat) else "yt_ch1"
+                if dk not in dl[tkey]:
+                    dl[tkey].append(dk)
+            elif "facebook" in plat:
+                matched_fb = False
+                if "kon cau he" in url or "koncauhe" in url or "1316484128206807" in url:
+                    if dk not in dl["fb_koncauhe"]:
+                        dl["fb_koncauhe"].append(dk)
+                    matched_fb = True
+                if "dà dờng" in url or "da dong" in url or "dadong" in url or "1206117449254754" in url:
+                    if dk not in dl["fb_dadong"]:
+                        dl["fb_dadong"].append(dk)
+                    matched_fb = True
+                if not matched_fb:
+                    for fk in ("fb_koncauhe", "fb_dadong"):
+                        if dk not in dl[fk]:
+                            dl[fk].append(dk)
+    data["dest_locks"] = {k: dl[k][-1000:] for k in _KCH_DEST_KEYS}
+    return data
+
+
 def _kch_load_pub_hist(drive):
     try:
-        q = "'1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH' in parents and name='PUBLISHED_HISTORY.json' and trashed=false"
-        fs = drive.files().list(q=q, fields="files(id)").execute().get("files", [])
+        q = f"'{_KCH_QUEUE_FOLDER_ID}' in parents and name='PUBLISHED_HISTORY.json' and trashed=false"
+        fs = drive.files().list(q=q, fields="files(id)", orderBy="modifiedTime desc", pageSize=5).execute().get("files", [])
         if fs:
             fid = fs[0]["id"]
-            return fid, json.loads(drive.files().get_media(fileId=fid).execute().decode("utf-8"))
+            obj = json.loads(drive.files().get_media(fileId=fid).execute().decode("utf-8"))
+            return fid, _kch_ensure_dest_locks(obj)
     except Exception as e:
         log.warning("Khong doc duoc PUBLISHED_HISTORY.json: %s", e)
-    return None, {"published_kys": [1, 2, 3, 4, 5], "published_stems": [], "records": []}
-_KCH_DEFERRED_TRASH_9X16 = []
-def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
+    return None, _kch_ensure_dest_locks({"published_kys": [1, 2, 3, 4, 5], "published_stems": [], "records": []})
+
+
+def _kch_save_pub_hist(drive, fid, data: dict):
+    from googleapiclient.http import MediaInMemoryUpload
+    data = _kch_ensure_dest_locks(data)
+    data["updated_at_vn"] = datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
+    if fid:
+        drive.files().update(fileId=fid, media_body=media).execute()
+        return fid
+    created = drive.files().create(
+        body={"name": "PUBLISHED_HISTORY.json", "parents": [_KCH_QUEUE_FOLDER_ID]},
+        media_body=media,
+        fields="id",
+    ).execute()
+    return created.get("id")
+
+
+def _kch_is_dest_locked(hist_obj: dict, dest: str, stem: str) -> bool:
+    if not stem or not isinstance(hist_obj, dict):
+        return False
+    dl = (hist_obj.get("dest_locks") or {}).get(dest) or []
+    return _kch_dest_key(stem) in dl
+
+
+def _kch_trash_drive_media(drive, file_id: str, stem: str, reason: str = ""):
+    if not file_id:
+        return
     try:
-        from googleapiclient.http import MediaInMemoryUpload
+        drive.files().update(fileId=file_id, body={"trashed": True}).execute()
+        log.info("[AUTO-CLEAN DRIVE] Da xoa MP4 (%s): %s (%s)", reason or "done", stem, file_id)
+    except Exception as ce:
+        log.warning("[AUTO-CLEAN WARN] %s", ce)
+    if stem:
+        try:
+            safe_stem = str(stem).replace("'", "\\'")
+            txts = drive.files().list(q=f"name = '{safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
+            for tf in txts:
+                try:
+                    drive.files().update(fileId=tf["id"], body={"trashed": True}).execute()
+                except Exception:
+                    pass
+        except Exception as te:
+            log.warning("[AUTO-CLEAN TXT WARN] %s", te)
+
+
+def _kch_record_dest_published(drive, file_id: str, stem: str, dest: str, platform: str, url: str, allow_global_lock: bool = True) -> dict:
+    try:
         fid, data = _kch_load_pub_hist(drive)
+        dk = _kch_dest_key(stem)
         m_ky = re.search(r"(?:ky|ep0*)(\d+)", str(stem or ""), re.I)
         ky_num = int(m_ky.group(1)) if (m_ky and not str(stem or "").startswith("RN_")) else None
-        kys = set(int(x) for x in (data.get("published_kys") or []))
-        if ky_num and ky_num >= 1:
-            kys.add(ky_num)
-        data["published_kys"] = sorted(kys)
-        stems = list(data.get("published_stems") or [])
-        if stem and stem not in stems:
-            stems.append(stem)
-        data["published_stems"] = stems[-500:]
-        recs = list(data.get("records") or [])
-        _kch_vid = _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num); recs.append({"kch_video_id": _kch_vid, "ky": ky_num, "stem": stem, "file_id": file_id, "platform": platform, "url": url, "at": datetime.now().isoformat()})
-        data["records"] = recs[-500:]
-        data["updated_at_vn"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
+        if dest in data["dest_locks"] and dk and dk not in data["dest_locks"][dest]:
+            data["dest_locks"][dest].append(dk)
+        _kch_vid = ""
+        if url and "DUPLICATE" not in str(url):
+            _kch_vid = _kch_assign_ledger_id(drive, file_id, stem, platform, url, ky_num)
+            recs = list(data.get("records") or [])
+            recs.append({
+                "kch_video_id": _kch_vid,
+                "ky": ky_num,
+                "stem": stem,
+                "dest": dest,
+                "file_id": file_id,
+                "platform": platform,
+                "url": url,
+                "at": datetime.now(VN_TZ).isoformat(),
+            })
+            data["records"] = recs[-800:]
+        if allow_global_lock:
+            dl = data["dest_locks"]
+            is_inst = _kch_is_instrumental_item(stem, "", "") if "_kch_is_instrumental_item" in globals() else False
+            yt_done = (dk in dl["yt_ch1"])
+            fb_done = is_inst or (dk in dl["fb_koncauhe"]) or (dk in dl["fb_dadong"])
+            if yt_done and fb_done:
+                if ky_num and ky_num >= 1:
+                    kys = set(int(x) for x in (data.get("published_kys") or []))
+                    kys.add(ky_num)
+                    data["published_kys"] = sorted(kys)
+                stems = list(data.get("published_stems") or [])
+                if dk and dk not in stems:
+                    stems.append(dk)
+                data["published_stems"] = stems[-500:]
+        _kch_save_pub_hist(drive, fid, data)
+        return data
+    except Exception as e:
+        log.warning("[HIST-RECORD WARN] %s", e)
+        return _kch_ensure_dest_locks({})
+
+
+def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
+    plat = str(platform or "").lower()
+    if "youtube" in plat and "short" in plat:
+        dest = "yt_shorts_ch2" if ("ch2" in plat or "giữa đại ngàn" in plat) else "yt_shorts_ch1"
+    elif "youtube" in plat:
+        dest = "yt_ch2" if ("ch2" in plat or "giữa đại ngàn" in plat) else "yt_ch1"
+    elif "facebook" in plat:
+        dest = "fb_dadong" if ("dà dờng" in str(url).lower() or "da dong" in str(url).lower()) and "kon cau he" not in str(url).lower() else "fb_koncauhe"
+    else:
+        dest = "yt_ch1"
+    _kch_record_dest_published(drive, file_id, stem, dest, platform, url)
+
+
+def _kch_load_pending_playlists(drive):
+    try:
+        q = f"'{_KCH_QUEUE_FOLDER_ID}' in parents and name='PENDING_PLAYLIST_SYNC.json' and trashed=false"
+        fs = drive.files().list(q=q, fields="files(id)", orderBy="modifiedTime desc", pageSize=5).execute().get("files", [])
+        if fs:
+            fid = fs[0]["id"]
+            obj = json.loads(drive.files().get_media(fileId=fid).execute().decode("utf-8"))
+            if isinstance(obj, dict) and isinstance(obj.get("items"), list):
+                return fid, obj["items"]
+    except Exception as e:
+        log.warning("[PLAYLIST-QUEUE] Khong doc duoc PENDING_PLAYLIST_SYNC.json: %s", e)
+    return None, []
+
+
+def _kch_save_pending_playlists(drive, fid, items: list):
+    try:
+        from googleapiclient.http import MediaInMemoryUpload
+        payload = {"updated_at_vn": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S"), "items": items[-300:]}
+        media = MediaInMemoryUpload(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
         if fid:
             drive.files().update(fileId=fid, media_body=media).execute()
         else:
-            drive.files().create(body={"name": "PUBLISHED_HISTORY.json", "parents": ["1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"]}, media_body=media).execute()
-        if file_id and url and "DUPLICATE" not in str(url):
-            if "facebook" in str(platform or "").lower():
-                _KCH_DEFERRED_TRASH_9X16.append((file_id, stem))
-                log.info("[AUTO-CLEAN DEFERRED] Giu tam 9:16 cho YouTube Shorts: %s (%s)", stem, file_id)
-            else:
-                try:
-                    drive.files().update(fileId=file_id, body={"trashed": True}).execute()
-                    log.info("[AUTO-CLEAN DRIVE] Da xoa MP4 da xuat ban: %s (%s)", stem, file_id)
-                except Exception as ce:
-                    log.warning("[AUTO-CLEAN WARN] %s", ce)
-                if stem:
-                    safe_stem = stem.replace("'", "\'")
-                    txts = drive.files().list(q=f"name = '{safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
-                    for tf in txts:
-                        try:
-                            drive.files().update(fileId=tf["id"], body={"trashed": True}).execute()
-                        except Exception:
-                            pass
+            drive.files().create(
+                body={"name": "PENDING_PLAYLIST_SYNC.json", "parents": [_KCH_QUEUE_FOLDER_ID]},
+                media_body=media,
+            ).execute()
     except Exception as e:
-        log.warning("Auto-record/cleanup warn: %s", e)
-# === KCH_SOCIAL_HISTORY_CLEANUP_V2_END ===
+        log.warning("[PLAYLIST-QUEUE] Khong luu duoc PENDING_PLAYLIST_SYNC.json: %s", e)
+
+
+def _kch_queue_pending_playlist(drive, channel_key: str, video_id: str, stem: str, title: str, desc: str):
+    if not video_id:
+        return
+    fid, items = _kch_load_pending_playlists(drive)
+    for it in items:
+        if it.get("channel") == channel_key and it.get("video_id") == video_id:
+            return
+    items.append({
+        "channel": channel_key,
+        "video_id": video_id,
+        "stem": stem,
+        "title": title,
+        "desc": str(desc or "")[:800],
+        "queued_at_vn": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    _kch_save_pending_playlists(drive, fid, items)
+    log.info("[PLAYLIST-QUEUE] Da luu video %s (%s) vao PENDING_PLAYLIST_SYNC.json de tu gan bu.", video_id, channel_key)
+
+
+def _kch_drain_pending_playlists(drive, yt1, yt2, yt1_ok: bool, yt2_ok: bool, cache1: dict, cache2: dict):
+    fid, items = _kch_load_pending_playlists(drive)
+    if not items:
+        return
+    remaining = []
+    changed = False
+    for it in items:
+        ch = it.get("channel")
+        vid = it.get("video_id")
+        if not vid:
+            changed = True
+            continue
+        if ch == "yt_ch1":
+            if not yt1_ok or yt1 is None:
+                remaining.append(it)
+                continue
+            svc, cache = yt1, cache1
+        elif ch == "yt_ch2":
+            if not yt2_ok or yt2 is None:
+                remaining.append(it)
+                continue
+            svc, cache = yt2, cache2
+        else:
+            changed = True
+            continue
+        try:
+            pl_id, pl_title = ensure_book_playlist(svc, it.get("stem", ""), it.get("title", ""), it.get("desc", ""), cache=cache)
+            if pl_id:
+                add_to_playlist(svc, pl_id, vid)
+                log.info("[PLAYLIST-SYNC DONE] Da gan bu %s (%s) vao Playlist: %s (%s)", vid, ch, pl_title, pl_id)
+                changed = True
+            else:
+                remaining.append(it)
+        except Exception as e:
+            log.warning("[PLAYLIST-SYNC RETRY] Chua gan bu duoc %s (%s): %s", vid, ch, e)
+            remaining.append(it)
+    if changed:
+        _kch_save_pending_playlists(drive, fid, remaining)
+
+
+def _kch_fetch_recent_yt_titles(yt_svc, label: str, max_pages: int = 2) -> tuple[bool, set[str]]:
+    titles: set[str] = set()
+    if yt_svc is None:
+        return False, titles
+    try:
+        ch_res = yt_svc.channels().list(part="contentDetails", mine=True).execute()
+        up_pl = ((ch_res.get("items") or [{}])[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads") or "")
+        if not up_pl:
+            log.warning("[DEDUPE-YT FAIL-CLOSED] Khong tim thay uploads playlist tren %s.", label)
+            return False, titles
+        page_token = None
+        for _ in range(max_pages):
+            pl_res = yt_svc.playlistItems().list(part="snippet", playlistId=up_pl, maxResults=50, pageToken=page_token).execute()
+            for it in pl_res.get("items", []):
+                t = (it.get("snippet", {}).get("title") or "").strip()
+                if t:
+                    titles.add(_kch_norm_key(t))
+            page_token = pl_res.get("nextPageToken")
+            if not page_token:
+                break
+        log.info("[DEDUPE-YT OK] %s: da nap %d tieu de video gan nhat.", label, len(titles))
+        return True, titles
+    except Exception as err:
+        log.warning("[DEDUPE-YT FAIL-CLOSED] Khoa tam upload %s vi loi API/quota khi kiem tra trung: %s", label, err)
+        return False, titles
+# === KCH_PUBLISHER_GUARD_V3_END ===
 
 
 def _kch_sheets_get_retry(sheets_svc, spreadsheet_id, range_name, max_tries=4):
@@ -1308,54 +1557,6 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
 
 
 
-# === KCH_STEM_DEDUPE_LOCK_V1 ===
-def _kch_norm_stem(name: str) -> str:
-    s = re.sub(r"\.(mp4|txt|json)$", "", str(name or "").strip(), flags=re.I)
-    s = re.sub(r"_(16x9|9x16)$", "", s, flags=re.I)
-    return s.lower()
-
-
-def _kch_load_published_stems_from_drive(drive) -> set:
-    stems = set()
-    try:
-        res = drive.files().list(
-            q="name = 'PUBLISHED_HISTORY.json' and trashed = false",
-            fields="files(id,modifiedTime)",
-            orderBy="modifiedTime desc",
-            pageSize=5,
-        ).execute()
-        files = res.get("files", [])
-        if not files:
-            return stems
-        raw = drive.files().get_media(fileId=files[0]["id"]).execute().decode("utf-8", errors="ignore")
-        obj = json.loads(raw)
-        for st in (obj.get("published_stems") or []):
-            if st:
-                stems.add(str(st).strip().lower())
-                stems.add(_kch_norm_stem(st))
-        for rec in (obj.get("records") or []):
-            st = rec.get("stem")
-            if st:
-                stems.add(str(st).strip().lower())
-                stems.add(_kch_norm_stem(st))
-    except Exception as _e:
-        print(f"[STEM-LOCK WARN] {_e}")
-    return stems
-
-
-def _kch_is_stem_locked(filename: str, locked_stems: set) -> bool:
-    if not filename or not locked_stems:
-        return False
-    raw_stem = re.sub(r"\.(mp4|txt|json)$", "", str(filename).strip(), flags=re.I).lower()
-    base_stem = _kch_norm_stem(filename)
-    return (raw_stem in locked_stems) or (base_stem in locked_stems)
-
-def _kch_is_blocked_media(filename: str) -> bool:
-    fn = str(filename or "").strip()
-    if not fn or not fn.lower().endswith(".mp4"):
-        return True
-    return fn.upper().startswith(("RECALLED_", "DONE_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "TRASH_", "TMP_"))
-# === END KCH_STEM_DEDUPE_LOCK_V1 ===
 
 def main():
     drive_creds = load_creds("token_drive_sheets.json", "GDRIVE_TOKEN_JSON")
@@ -1364,16 +1565,15 @@ def main():
     drive  = _koncauhe_wrap_drive_service(build("drive", "v3", credentials=drive_creds))
     sheets = None  # SHEETS_DISABLED
     yt     = build("youtube", "v3", credentials=yt_creds)
-    # KCH_DUAL_YT2_GIUA_DAI_NGAN
+
     yt2 = None
     _book_pl_cache_2 = {}
     _yt2_long_by_ky = {}
     _yt2_pl_by_book_ky = {}
     _yt2_pl_by_ky = {}
     try:
-        import os as _os_yt2
         _tok2_path = Path(__file__).resolve().parent / "token_youtube_2.json"
-        if _os_yt2.environ.get("YOUTUBE_TOKEN_2_JSON", "").strip() or _tok2_path.exists():
+        if os.environ.get("YOUTUBE_TOKEN_2_JSON", "").strip() or _tok2_path.exists():
             yt2_creds = load_creds("token_youtube_2.json", "YOUTUBE_TOKEN_2_JSON")
             yt2 = build("youtube", "v3", credentials=yt2_creds)
             log.info("KẾT NỐI YOUTUBE KÊNH 2 [Giữa Đại Ngàn @koncauhechannel]: OK")
@@ -1382,175 +1582,228 @@ def main():
     except Exception as _yt2_err:
         log.warning("Không nạp được YouTube Kênh 2 (tiếp tục Kênh 1): %s", _yt2_err)
 
-    pub_flags   = load_publish_flags(drive)
-    log.info("Cấu hình xuất bản: YouTube 16:9=%s | YouTube Shorts 9:16=%s | FB IDs=%s",
-             pub_flags["yt_long"], pub_flags["yt_shorts"], sorted(pub_flags["fb_ids"]) if pub_flags["fb_ids"] is not None else "ALL")
-    globals()['_KCH_ACTIVE_DRIVE'] = drive
-    done_ids    = get_published_ids(sheets)
-    _kch_locked_stems = _kch_load_published_stems_from_drive(drive)
-    logging.info(f'[STEM-LOCK] Loaded {len(_kch_locked_stems)} published stems')
-    _hist_fid, _hist_obj = _kch_load_pub_hist(drive)
-    _hist_locked_kys = set(int(x) for x in (_hist_obj.get('published_kys') or []))
-    log.info('[HISTORY-LOCK] Locked published_kys=%s', sorted(_hist_locked_kys))
+    pub_flags = load_publish_flags(drive)
+    log.info(
+        "Cấu hình xuất bản: YouTube 16:9=%s | YouTube Shorts 9:16=%s | FB IDs=%s",
+        pub_flags["yt_long"],
+        pub_flags["yt_shorts"],
+        sorted(pub_flags["fb_ids"]) if pub_flags["fb_ids"] is not None else "ALL",
+    )
+    globals()["_KCH_ACTIVE_DRIVE"] = drive
+    done_ids = get_published_ids(sheets)
+    _, _hist_obj = _kch_load_pub_hist(drive)
+    log.info(
+        "[DEST-LOCK V3] yt_ch1=%d | yt_ch2=%d | fb_kch=%d | fb_dd=%d",
+        len(_hist_obj["dest_locks"]["yt_ch1"]),
+        len(_hist_obj["dest_locks"]["yt_ch2"]),
+        len(_hist_obj["dest_locks"]["fb_koncauhe"]),
+        len(_hist_obj["dest_locks"]["fb_dadong"]),
+    )
     done_shorts_ids, done_shorts_kys, yt_long_by_ky, shorts_today = get_shorts_tracking(sheets)
     yt_files    = list_folder(drive, FOLDER_YT_16X9)
     fb_files    = list_folder(drive, FOLDER_FB_9X16)
     thumb_files = list_folder(drive, FOLDER_THUMBS)
     post_files  = list_folder(drive, FOLDER_POSTS)
-    playlist_id = ensure_playlist(yt)
+
     _book_pl_cache = {}
     _yt_pl_by_book_ky = {}
     _yt_pl_by_ky = {}
+
+    _yt1_api_ok, _yt1_recent_titles = _kch_fetch_recent_yt_titles(yt, "YouTube Kênh 1 [Truyện cổ]") if (pub_flags["yt_long"] or pub_flags["yt_shorts"]) else (False, set())
+    _yt2_api_ok, _yt2_recent_titles = _kch_fetch_recent_yt_titles(yt2, "YouTube Kênh 2 [Giữa Đại Ngàn]") if (yt2 is not None and (pub_flags["yt_long"] or pub_flags["yt_shorts"])) else (False, set())
+
+    if _yt1_api_ok or _yt2_api_ok:
+        _kch_drain_pending_playlists(drive, yt, yt2, _yt1_api_ok, _yt2_api_ok, _book_pl_cache, _book_pl_cache_2)
+
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
 
-        _yt1_recent_titles = set()
-        try:
-            _ch_res = yt.channels().list(part="contentDetails", mine=True).execute()
-            _up_pl = ((_ch_res.get("items") or [{}])[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads") or "")
-            if _up_pl:
-                _pl_res = yt.playlistItems().list(part="snippet", playlistId=_up_pl, maxResults=50).execute()
-                for _it in _pl_res.get("items", []):
-                    _t = (_it.get("snippet", {}).get("title") or "").strip()
-                    if _t:
-                        _yt1_recent_titles.add(_kch_norm_key(_t))
-        except Exception as _chk_err:
-            log.warning("[DEDUPE-YT] Bỏ qua kiểm tra danh sách video gần nhất do lỗi API/quota: %s", _chk_err)
-        # 1. YOUTUBE 16:9
-        for vf in (yt_files if pub_flags["yt_long"] else []):
-            _vname = str(vf.get("name", ""))
-            if _kch_is_blocked_media(_vname):
-                log.info("[GUARD-SKIP] Bo qua tep khong hop le / da thu hoi: %s", _vname)
-                continue
-            if _kch_is_stem_locked(_vname, _kch_locked_stems):
-                log.info("[STEM-LOCK SKIP] Bo qua %s vi da co trong PUBLISHED_HISTORY.json", _vname)
-                continue
-            if (not str(vf.get("name","")).startswith("RN_")) and (lambda _m: bool(_m) and int(_m.group(1)) in _hist_locked_kys)(re.search(r"(?:ky|ep0*)(\d+)", str(vf.get("name","")), re.I)):
-                log.info("[HISTORY-LOCK SKIP] Bo qua %s vi Ky da xuat ban", vf.get("name"))
-                continue
-            if vf["id"] in done_ids:
-                continue
-            stem = Path(vf["name"]).stem
-            post_meta = match_asset(post_files, stem)
-            title, desc, tags = parse_post(read_post_text(drive, post_meta), stem) if post_meta else (stem[:95], stem, ["KonCauHe"])
-            _is_kar_yt = "karaoke" in f"{title} {vf.get('name', '')}".lower()
-            title = enforce_immutable_title(title, is_karaoke=_is_kar_yt, is_short=False, filename_hint=vf.get("name", ""))
-            desc = enforce_immutable_description_7part(desc, title=title, is_karaoke=_is_kar_yt)
-            _stem_key = "_stem:" + _kch_stem_base(stem)
-            if _stem_key in yt_long_by_ky or _kch_norm_key(title) in _yt1_recent_titles:
-                log.info("[DEDUPE-YT] Bỏ qua vì đã đăng YouTube 16:9 trước đó: %s", title)
-                log_queue(sheets, vf["id"], stem, "YouTube 16:9", yt_long_by_ky.get(_stem_key, "DUPLICATE_SKIPPED"))
-                done_ids.add(vf["id"])
-                continue
-            local_mp4 = tmp_dir / vf["name"]
-            log.info("Đang tải YouTube 16:9 từ Drive: %s", vf["name"])
-            download_file(drive, vf["id"], local_mp4)
-            try:
-                req = yt.videos().insert(
-                    part="snippet,status",
-                    body={
-                        "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
-                        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
-                    },
-                    media_body=MediaFileUpload(str(local_mp4), chunksize=8 * 1024 * 1024, resumable=True),
-                )
-                resp = None
-                while resp is None:
-                    _, resp = req.next_chunk()
-                vid = resp["id"]
-                yt_url = f"https://youtu.be/{vid}"
-                try:
-                    log_queue(sheets, vf["id"], stem, "YouTube 16:9", yt_url)
-                except Exception as _lq_err:
-                    log.warning("Lỗi tạm khi ghi log_queue ngay sau khi đăng YouTube: %s", _lq_err)
-                done_ids.add(vf["id"])
-                _ky_cur = extract_ky(stem)
-                if _ky_cur:
-                    yt_long_by_ky[_ky_cur] = yt_url
-                yt_long_by_ky["_stem:" + _kch_stem_base(stem)] = yt_url
-                _yt1_recent_titles.add(_kch_norm_key(title))
-                log.info("ĐÃ ĐĂNG YOUTUBE: %s -> %s", title, yt_url)
-            except Exception as e:
-                logging.warning("Tạm bỏ qua YouTube do hết quota ngày (tiếp tục đăng Facebook): %s", e)
-                continue
+        # 1. YOUTUBE 16:9 (Độc lập từng kênh, Fail-Closed khi lỗi quota/API)
+        if pub_flags["yt_long"] and (_yt1_api_ok or _yt2_api_ok):
+            for vf in yt_files:
+                _vname = str(vf.get("name", ""))
+                if _kch_is_blocked_media(_vname):
+                    log.info("[GUARD-SKIP] Bo qua tep khong hop le / da thu hoi: %s", _vname)
+                    continue
+                if vf["id"] in done_ids:
+                    continue
 
-            thumb_meta = match_asset(thumb_files, stem)
-            if thumb_meta:
-                set_thumbnail_jpeg(yt, drive, vid, thumb_meta, tmp_dir)
-            # KCH_V82_SAFE_ROUTE_START
-            try:
-                _book_pl_id, _book_pl_title = ensure_book_playlist(yt, stem, title, desc, cache=_book_pl_cache)
-                add_to_playlist(yt, _book_pl_id, vid)
-                log.info("Đã gắn video %s vào Playlist sách: %s (%s)", vid, _book_pl_title, _book_pl_id)
-                _book_k = _kch_norm_key(_kch_extract_book_name(stem, title, desc))
-                _ky_cur_pl = extract_ky(stem)
-                if _ky_cur_pl:
-                    _yt_pl_by_book_ky[(_book_k, _ky_cur_pl)] = _book_pl_id
-                    _yt_pl_by_ky[_ky_cur_pl] = _book_pl_id
-            except Exception as _rt_err:
-                logging.warning(f'Loi tam thoi khi gan Playlist YouTube theo sach (tiep tuc dang Facebook): {_rt_err}')
-            # KCH_V82_SAFE_ROUTE_END
-            if yt2 is not None:
-                try:
-                    req2 = yt2.videos().insert(
-                        part="snippet,status",
-                        body={
-                            "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
-                            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
-                        },
-                        media_body=MediaFileUpload(str(local_mp4), chunksize=8 * 1024 * 1024, resumable=True),
-                    )
-                    resp2 = None
-                    while resp2 is None:
-                        _, resp2 = req2.next_chunk()
-                    vid2 = resp2["id"]
-                    yt2_url = f"https://youtu.be/{vid2}"
-                    log.info("ĐÃ ĐĂNG YOUTUBE [Giữa Đại Ngàn]: %s -> %s", title, yt2_url)
-                    if thumb_meta:
-                        try:
-                            set_thumbnail_jpeg(yt2, drive, vid2, thumb_meta, tmp_dir)
-                        except Exception as _t2e:
-                            log.warning("Thumbnail kênh 2 tạm lỗi: %s", _t2e)
+                stem = Path(vf["name"]).stem
+                _, _hist_obj = _kch_load_pub_hist(drive)
+                post_meta = match_asset(post_files, stem)
+                title, desc, tags = parse_post(read_post_text(drive, post_meta), stem) if post_meta else (stem[:95], stem, ["KonCauHe"])
+                _is_kar_yt = "karaoke" in f"{title} {vf.get('name', '')}".lower()
+                title = enforce_immutable_title(title, is_karaoke=_is_kar_yt, is_short=False, filename_hint=vf.get("name", ""))
+                desc = enforce_immutable_description_7part(desc, title=title, is_karaoke=_is_kar_yt)
+                norm_title = _kch_norm_key(title)
+                _stem_key = "_stem:" + _kch_stem_base(stem)
+
+                yt1_done = _kch_is_dest_locked(_hist_obj, "yt_ch1", stem) or (_stem_key in yt_long_by_ky)
+                if not yt1_done and _yt1_api_ok and norm_title in _yt1_recent_titles:
+                    log.info("[DEDUPE-YT CH1] Đã có trên Kênh 1, ghi khóa không đăng lại: %s", title)
+                    _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, "yt_ch1", "YouTube 16:9", "DUPLICATE_SKIPPED")
+                    yt1_done = True
+
+                yt2_enabled = (yt2 is not None)
+                yt2_done = (not yt2_enabled) or _kch_is_dest_locked(_hist_obj, "yt_ch2", stem)
+                if yt2_enabled and not yt2_done and _yt2_api_ok and norm_title in _yt2_recent_titles:
+                    log.info("[DEDUPE-YT CH2] Đã có trên Kênh 2, ghi khóa không đăng lại: %s", title)
+                    _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, "yt_ch2", "YouTube 16:9 [Giữa Đại Ngàn]", "DUPLICATE_SKIPPED")
+                    yt2_done = True
+
+                need_yt1 = _yt1_api_ok and (not yt1_done)
+                need_yt2 = yt2_enabled and _yt2_api_ok and (not yt2_done)
+
+                if not need_yt1 and not need_yt2:
+                    if yt1_done and yt2_done:
+                        _kch_trash_drive_media(drive, vf["id"], stem, reason="both_yt_done")
+                        done_ids.add(vf["id"])
+                    continue
+
+                local_mp4 = tmp_dir / vf["name"]
+                log.info("Đang tải YouTube 16:9 từ Drive: %s (CH1=%s, CH2=%s)", vf["name"], need_yt1, need_yt2)
+                download_file(drive, vf["id"], local_mp4)
+                thumb_meta = match_asset(thumb_files, stem)
+
+                if need_yt1:
                     try:
-                        import time as _time_yt2
-                        _pl2_id, _pl2_title = ensure_book_playlist(yt2, stem, title, desc, cache=_book_pl_cache_2)
+                        req = yt.videos().insert(
+                            part="snippet,status",
+                            body={
+                                "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
+                                "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+                            },
+                            media_body=MediaFileUpload(str(local_mp4), chunksize=8 * 1024 * 1024, resumable=True),
+                        )
+                        resp = None
+                        while resp is None:
+                            _, resp = req.next_chunk()
+                        vid = resp["id"]
+                        yt_url = f"https://youtu.be/{vid}"
+                        _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, "yt_ch1", "YouTube 16:9", yt_url)
+                        yt1_done = True
+                        _ky_cur = extract_ky(stem)
+                        if _ky_cur:
+                            yt_long_by_ky[_ky_cur] = yt_url
+                        yt_long_by_ky[_stem_key] = yt_url
+                        _yt1_recent_titles.add(norm_title)
+                        log.info("ĐÃ ĐĂNG YOUTUBE [Truyện cổ]: %s -> %s", title, yt_url)
+                        if thumb_meta:
+                            try:
+                                set_thumbnail_jpeg(yt, drive, vid, thumb_meta, tmp_dir)
+                            except Exception as _t1e:
+                                log.warning("Thumbnail kênh 1 tạm lỗi: %s", _t1e)
                         try:
-                            add_to_playlist(yt2, _pl2_id, vid2)
-                        except Exception:
-                            _time_yt2.sleep(3)
-                            add_to_playlist(yt2, _pl2_id, vid2)
-                        log.info("Đã gắn video %s vào Playlist [Giữa Đại Ngàn]: %s (%s)", vid2, _pl2_title, _pl2_id)
-                        _bk2 = _kch_norm_key(_kch_extract_book_name(stem, title, desc))
-                        _ky2 = extract_ky(stem)
-                        if _ky2:
-                            _yt2_long_by_ky[_ky2] = yt2_url
-                            _yt2_pl_by_book_ky[(_bk2, _ky2)] = _pl2_id
-                            _yt2_pl_by_ky[_ky2] = _pl2_id
-                        _yt2_long_by_ky["_stem:" + _kch_stem_base(stem)] = yt2_url
-                    except Exception as _pl2_err:
-                        log.warning("Playlist kênh 2 tạm lỗi (video đã lên sóng): %s", _pl2_err)
-                except Exception as _yt2_up_err:
-                    log.error("Lỗi đăng YouTube 16:9 [Giữa Đại Ngàn] (%s): %s", vf["name"], _yt2_up_err)
-            try:
-                update_schedule(sheets, stem, yt_done=True)
-            except Exception as _us_err:
-                log.warning("Lỗi tạm khi cập nhật lịch đăng YouTube: %s", _us_err)
+                            _book_pl_id, _book_pl_title = ensure_book_playlist(yt, stem, title, desc, cache=_book_pl_cache)
+                            if _book_pl_id:
+                                add_to_playlist(yt, _book_pl_id, vid)
+                                log.info("Đã gắn video %s vào Playlist [Truyện cổ]: %s (%s)", vid, _book_pl_title, _book_pl_id)
+                                _book_k = _kch_norm_key(_kch_extract_book_name(stem, title, desc))
+                                if _ky_cur:
+                                    _yt_pl_by_book_ky[(_book_k, _ky_cur)] = _book_pl_id
+                                    _yt_pl_by_ky[_ky_cur] = _book_pl_id
+                            else:
+                                _kch_queue_pending_playlist(drive, "yt_ch1", vid, stem, title, desc)
+                        except Exception as _rt_err:
+                            log.warning("Playlist kênh 1 tạm lỗi -> đưa vào hàng đợi gắn bù: %s", _rt_err)
+                            _kch_queue_pending_playlist(drive, "yt_ch1", vid, stem, title, desc)
+                    except Exception as e:
+                        log.warning("Lỗi đăng YouTube Kênh 1 (%s): %s", vf["name"], e)
+                        if "quotaExceeded" in str(e):
+                            _yt1_api_ok = False
+                            log.warning("[QUOTA-LOCK CH1] Dừng upload Kênh 1 trong lượt này (tiếp tục Kênh 2/Facebook).")
 
-        # 2. FACEBOOK 9:16 (2 trang)
+                if need_yt2 and _yt2_api_ok:
+                    try:
+                        req2 = yt2.videos().insert(
+                            part="snippet,status",
+                            body={
+                                "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
+                                "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+                            },
+                            media_body=MediaFileUpload(str(local_mp4), chunksize=8 * 1024 * 1024, resumable=True),
+                        )
+                        resp2 = None
+                        while resp2 is None:
+                            _, resp2 = req2.next_chunk()
+                        vid2 = resp2["id"]
+                        yt2_url = f"https://youtu.be/{vid2}"
+                        _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, "yt_ch2", "YouTube 16:9 [Giữa Đại Ngàn]", yt2_url)
+                        yt2_done = True
+                        _yt2_recent_titles.add(norm_title)
+                        log.info("ĐÃ ĐĂNG YOUTUBE [Giữa Đại Ngàn]: %s -> %s", title, yt2_url)
+                        if thumb_meta:
+                            try:
+                                set_thumbnail_jpeg(yt2, drive, vid2, thumb_meta, tmp_dir)
+                            except Exception as _t2e:
+                                log.warning("Thumbnail kênh 2 tạm lỗi: %s", _t2e)
+                        try:
+                            import time as _time_yt2
+                            _pl2_id, _pl2_title = ensure_book_playlist(yt2, stem, title, desc, cache=_book_pl_cache_2)
+                            if _pl2_id:
+                                try:
+                                    add_to_playlist(yt2, _pl2_id, vid2)
+                                except Exception:
+                                    _time_yt2.sleep(3)
+                                    add_to_playlist(yt2, _pl2_id, vid2)
+                                log.info("Đã gắn video %s vào Playlist [Giữa Đại Ngàn]: %s (%s)", vid2, _pl2_title, _pl2_id)
+                                _bk2 = _kch_norm_key(_kch_extract_book_name(stem, title, desc))
+                                _ky2 = extract_ky(stem)
+                                if _ky2:
+                                    _yt2_long_by_ky[_ky2] = yt2_url
+                                    _yt2_pl_by_book_ky[(_bk2, _ky2)] = _pl2_id
+                                    _yt2_pl_by_ky[_ky2] = _pl2_id
+                                _yt2_long_by_ky[_stem_key] = yt2_url
+                            else:
+                                _kch_queue_pending_playlist(drive, "yt_ch2", vid2, stem, title, desc)
+                        except Exception as _pl2_err:
+                            log.warning("Playlist kênh 2 tạm lỗi -> đưa vào hàng đợi gắn bù: %s", _pl2_err)
+                            _kch_queue_pending_playlist(drive, "yt_ch2", vid2, stem, title, desc)
+                    except Exception as _yt2_up_err:
+                        log.error("Lỗi đăng YouTube 16:9 [Giữa Đại Ngàn] (%s): %s", vf["name"], _yt2_up_err)
+                        if "quotaExceeded" in str(_yt2_up_err):
+                            _yt2_api_ok = False
+                            log.warning("[QUOTA-LOCK CH2] Dừng upload Kênh 2 trong lượt này.")
+
+                if yt1_done and yt2_done:
+                    _kch_trash_drive_media(drive, vf["id"], stem, reason="all_yt_channels_done")
+                    done_ids.add(vf["id"])
+                    try:
+                        update_schedule(sheets, stem, yt_done=True)
+                    except Exception:
+                        pass
+                else:
+                    log.info("[KEEP DRIVE 16x9] Giữ lại %s trên Drive vì còn kênh YouTube chưa đăng xong (CH1=%s, CH2=%s).", vf["name"], yt1_done, yt2_done)
+
+        # 2. FACEBOOK 9:16 (Độc lập từng Fanpage, không bị YouTube chặn và không chặn YouTube)
         for vf in fb_files:
             _vname = str(vf.get("name", ""))
             if _kch_is_blocked_media(_vname):
                 log.info("[GUARD-SKIP] Bo qua tep khong hop le / da thu hoi: %s", _vname)
                 continue
-            if _kch_is_stem_locked(_vname, _kch_locked_stems):
-                log.info("[STEM-LOCK SKIP] Bo qua %s vi da co trong PUBLISHED_HISTORY.json", _vname)
-                continue
-            if (not str(vf.get("name","")).startswith("RN_")) and (lambda _m: bool(_m) and int(_m.group(1)) in _hist_locked_kys)(re.search(r"(?:ky|ep0*)(\d+)", str(vf.get("name","")), re.I)):
-                log.info("[HISTORY-LOCK SKIP] Bo qua %s vi Ky da xuat ban", vf.get("name"))
-                continue
             if vf["id"] in done_ids:
                 continue
             stem = Path(vf["name"]).stem
+            _, _hist_obj = _kch_load_pub_hist(drive)
+
+            pending_pages = []
+            for pname, pid, tok in FB_PAGES:
+                if pub_flags["fb_ids"] is not None and pid not in pub_flags["fb_ids"]:
+                    continue
+                if not tok:
+                    log.warning("Thiếu token trang Facebook %s", pname)
+                    continue
+                fb_dest = "fb_koncauhe" if pid == _FB_PID_1 else "fb_dadong"
+                if _kch_is_dest_locked(_hist_obj, fb_dest, stem):
+                    log.info("[DEST-LOCK SKIP] Đã đăng Facebook [%s]: %s", pname, _vname)
+                    continue
+                pending_pages.append((pname, pid, tok, fb_dest))
+
+            if not pending_pages:
+                if not pub_flags["yt_shorts"]:
+                    _kch_trash_drive_media(drive, vf["id"], stem, reason="all_fb_pages_done")
+                continue
+
             post_meta = match_asset(post_files, stem)
             title, desc, _ = parse_post(read_post_text(drive, post_meta), stem) if post_meta else (stem[:95], stem, [])
             title, caption = _kch_build_clean_post(title, desc, platform="facebook")
@@ -1561,40 +1814,36 @@ def main():
             log.info("Đang tải Facebook 9:16 từ Drive: %s", vf["name"])
             download_file(drive, vf["id"], local_mp4)
 
-            fb_urls = []
-            for pname, pid, tok in FB_PAGES:
-                if pub_flags["fb_ids"] is not None and pid not in pub_flags["fb_ids"]:
-                    continue
-                if not tok:
-                    log.warning("Thiếu token trang Facebook %s", pname)
-                    continue
-                url = upload_facebook(pname, pid, tok, local_mp4, title, caption)
-                log.info("ĐÃ ĐĂNG FACEBOOK [%s]: %s", pname, url)
-                fb_urls.append(f"{pname}: {url}")
+            all_fb_ok = True
+            for pname, pid, tok, fb_dest in pending_pages:
+                try:
+                    url = upload_facebook(pname, pid, tok, local_mp4, title, caption)
+                    log.info("ĐÃ ĐĂNG FACEBOOK [%s]: %s", pname, url)
+                    _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, fb_dest, f"Facebook 9:16 [{pname}]", f"{pname}: {url}")
+                except Exception as _fbe:
+                    all_fb_ok = False
+                    log.error("Lỗi đăng Facebook [%s] (%s): %s", pname, vf["name"], _fbe)
 
-            if fb_urls:
-                log_queue(sheets, vf["id"], stem, "Facebook 9:16 (2 Pages)", " | ".join(fb_urls))
+            if all_fb_ok:
+                _KCH_DEFERRED_TRASH_9X16.append((vf["id"], stem))
                 update_schedule(sheets, stem, fb_done=True)
 
-
-        # 3. YOUTUBE SHORTS 9:16 (Cắt trích đoạn <=120s, gắn link Full 16:9 trong đúng Playlist sách)
-        if pub_flags["yt_shorts"]:
+        # 3. YOUTUBE SHORTS 9:16 (Fail-Closed từng kênh)
+        if pub_flags["yt_shorts"] and (_yt1_api_ok or _yt2_api_ok):
             if shorts_today >= MAX_SHORTS_PER_DAY:
                 log.info("YouTube Shorts đã đạt giới hạn an toàn trong ngày (%d/%d), hẹn lượt ngày mai.", shorts_today, MAX_SHORTS_PER_DAY)
             else:
-                # Khử trùng theo (sách, kỳ) — không chặn oan Kỳ 1 của sách mới khi sách cũ đã có Shorts Kỳ 1
                 seen_book_kys = set()
                 candidates = []
                 for vf in fb_files:
                     _vname = str(vf.get("name", ""))
                     if _kch_is_blocked_media(_vname):
                         continue
-                    if _kch_is_stem_locked(_vname, _kch_locked_stems):
-                        log.info("[STEM-LOCK SKIP] Bo qua Shorts %s vi da co trong PUBLISHED_HISTORY.json", _vname)
-                        continue
                     if vf["id"] in done_shorts_ids:
                         continue
                     stem = Path(vf["name"]).stem
+                    if _kch_is_dest_locked(_hist_obj, "yt_shorts_ch1", stem) and (yt2 is None or _kch_is_dest_locked(_hist_obj, "yt_shorts_ch2", stem)):
+                        continue
                     ky = extract_ky(stem)
                     bkey = _kch_norm_key(_kch_extract_book_name(stem))
                     bk = (bkey, ky or stem.lower())
@@ -1616,161 +1865,94 @@ def main():
                     ky = extract_ky(stem)
                     post_meta = match_asset(post_files, stem)
                     base_title, base_desc, tags = parse_post(read_post_text(drive, post_meta), stem) if post_meta else (stem[:85], stem, ["KonCauHe"])
-                    short_title = base_title.strip()
-                    short_title = re.sub(r"^(?:TITLE|TIÊU\s*ĐỀ)\s*:\s*", "", str(short_title or "").replace("\ufeff", ""), flags=re.I).strip()
+                    short_title = re.sub(r"^(?:TITLE|TIÊU\s*ĐỀ)\s*:\s*", "", str(base_title or "").replace("\ufeff", ""), flags=re.I).strip()
                     if not re.match(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF]", short_title):
                         short_title = f"🎧🔥 {short_title}"
                     if "#shorts" not in short_title.lower():
                         short_title = f"{short_title[:88].rstrip()} #Shorts"
                     short_title = short_title[:100]
-                    if _kch_norm_key(short_title) in _yt1_recent_titles:
-                        log.info("[DEDUPE-YT-SHORTS] Bỏ qua vì đã đăng YouTube Shorts trước đó: %s", short_title)
-                        log_queue_shorts(sheets, vf["id"], stem, "DUPLICATE_SKIPPED")
-                        done_shorts_ids.add(vf["id"])
+
+                    need_s1 = _yt1_api_ok and (not _kch_is_dest_locked(_hist_obj, "yt_shorts_ch1", stem)) and (_kch_norm_key(short_title) not in _yt1_recent_titles)
+                    need_s2 = (yt2 is not None) and _yt2_api_ok and (not _kch_is_dest_locked(_hist_obj, "yt_shorts_ch2", stem)) and (_kch_norm_key(short_title) not in _yt2_recent_titles)
+                    if not need_s1 and not need_s2:
                         continue
 
-                    # Đảm bảo sách này có Playlist riêng (có mô tả + CTA + hashtags) và lấy link Full 16:9 gắn ?list=
                     book_pl_id = ""
-                    try:
-                        book_pl_id, _ = ensure_book_playlist(yt, stem, base_title, base_desc, cache=_book_pl_cache)
-                    except Exception as _ple:
-                        log.warning("Không tạo/lấy được Playlist sách cho Shorts (%s): %s", stem, _ple)
-
-                    full_yt_url = yt_long_by_ky.get(ky, "") if ky else ""
-                    if not full_yt_url:
-                        full_yt_url = yt_long_by_ky.get("_stem:" + _kch_stem_base(stem), "")
-                    full_vid = _kch_extract_yt_vid(full_yt_url)
-                    full_in_list_url = ""
-                    playlist_url = f"https://www.youtube.com/playlist?list={book_pl_id}" if book_pl_id else ""
-                    if full_vid and book_pl_id:
+                    if _yt1_api_ok:
                         try:
-                            add_to_playlist(yt, book_pl_id, full_vid)
+                            book_pl_id, _ = ensure_book_playlist(yt, stem, base_title, base_desc, cache=_book_pl_cache)
                         except Exception:
                             pass
-                        full_in_list_url = f"https://youtu.be/{full_vid}?list={book_pl_id}"
-                    short_title, short_desc = _kch_build_clean_post(
-                        short_title,
-                        base_desc,
-                        platform="youtube_shorts",
-                        full_yt_url=(full_in_list_url or full_yt_url),
-                        playlist_url=playlist_url,
-                    )
+                    full_yt_url = (yt_long_by_ky.get(ky, "") if ky else "") or yt_long_by_ky.get("_stem:" + _kch_stem_base(stem), "")
+                    full_vid = _kch_extract_yt_vid(full_yt_url)
+                    playlist_url = f"https://www.youtube.com/playlist?list={book_pl_id}" if book_pl_id else ""
+                    full_in_list_url = f"https://youtu.be/{full_vid}?list={book_pl_id}" if (full_vid and book_pl_id) else ""
+                    short_title, short_desc = _kch_build_clean_post(short_title, base_desc, platform="youtube_shorts", full_yt_url=(full_in_list_url or full_yt_url), playlist_url=playlist_url)
                     if "#shorts" not in short_desc.lower():
                         short_desc += "\n\n#Shorts #YouTubeShorts #KonCauHe #VanHoaTayNguyen #KHo #DiSanVanHoa #AudioStory"
                     short_tags = list(dict.fromkeys(["Shorts", "YouTubeShorts", "KonCauHe", "VanHoaTayNguyen", "KHo"] + tags))[:25]
 
                     local_src = tmp_dir / f"src_{vf['name']}"
                     local_short = tmp_dir / f"short_{vf['name']}"
-                    log.info("Đang tải bản 9:16 để cắt YouTube Shorts: %s", vf["name"])
                     try:
                         _fb_cached = tmp_dir / vf["name"]
                         if _fb_cached.exists() and _fb_cached.stat().st_size > 10000:
                             import shutil as _shutil_short
                             _shutil_short.copy2(_fb_cached, local_src)
-                            log.info("Dùng lại bản 9:16 cục bộ cho YouTube Shorts: %s", vf["name"])
                         else:
                             download_file(drive, vf["id"], local_src)
-                    except Exception as _dl_err:
-                        _dl_msg = str(_dl_err)
-                        if "404" in _dl_msg or "File not found" in _dl_msg or "notFound" in _dl_msg:
-                            log.warning("Skip YouTube Shorts (9:16 file purged/404): %s (%s) - %s", vf["name"], vf["id"], _dl_err)
-                            continue
-                        raise
-                    clip_dur = make_shorts_clip(local_src, local_short)
-                    log.info("Đã cắt YouTube Shorts %.1fs: %s", clip_dur, short_title)
-
-                    try:
-                        _is_kar_s1 = "karaoke" in f"{short_title} {vf.get('name', '')}".lower()
-                        short_title = enforce_immutable_title(short_title, is_karaoke=_is_kar_s1, is_short=True, filename_hint=vf.get("name", ""))
-                        short_desc = enforce_immutable_description_7part(short_desc, title=short_title, is_karaoke=_is_kar_s1)
-                        req = yt.videos().insert(
-                            part="snippet,status",
-                            body={
-                                "snippet": {"title": short_title, "description": short_desc, "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"},
-                                "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
-                            },
-                            media_body=MediaFileUpload(str(local_short), chunksize=8 * 1024 * 1024, resumable=True),
-                        )
-                        resp = None
-                        while resp is None:
-                            _, resp = req.next_chunk()
-                        svid = resp["id"]
-                        short_url = f"https://www.youtube.com/shorts/{svid}"
-                        try:
-                            log_queue_shorts(sheets, vf["id"], stem, short_url)
-                        except Exception as _lqs_err:
-                            log.warning("Lỗi tạm khi ghi log_queue_shorts ngay sau khi đăng YouTube Shorts: %s", _lqs_err)
-                        done_shorts_ids.add(vf["id"])
-                        _yt1_recent_titles.add(_kch_norm_key(short_title))
-                        log.info("ĐÃ ĐĂNG YOUTUBE SHORTS: %s -> %s (Full link: %s)", short_title, short_url, full_in_list_url or full_yt_url)
-                        if _kch_post_shorts_comment(yt, svid, full_in_list_url or full_yt_url, title=short_title, channel_name='Kon Cau He'):
-                            log.info('Đã đăng bình luận dẫn link 16:9 dưới Shorts Kênh 1: %s', svid)
-                        if yt2 is not None:
-                            try:
-                                _full2_url = (_yt2_long_by_ky.get(ky, "") if ky else "") or _yt2_long_by_ky.get("_stem:" + _kch_stem_base(stem), "")
-                                _bk2_s = _kch_norm_key(_kch_extract_book_name(stem, short_title))
-                                _pl2_s = _yt2_pl_by_book_ky.get((_bk2_s, ky), "") or (_yt2_pl_by_ky.get(ky, "") if ky else "")
-                                _pl2_url = f"https://www.youtube.com/playlist?list={_pl2_s}" if _pl2_s else ""
-                                _vid2_s = _kch_extract_yt_vid(_full2_url)
-                                _full2_in_list = f"https://youtu.be/{_vid2_s}?list={_pl2_s}" if (_vid2_s and _pl2_s) else _full2_url
-                                if _full2_in_list or _pl2_url:
-                                    _st2, _sd2 = _kch_build_clean_post(short_title, base_desc, platform="youtube_shorts", full_yt_url=_full2_in_list, playlist_url=_pl2_url)
-                                    if "#shorts" not in _sd2.lower():
-                                        _sd2 += "\n\n#Shorts #YouTubeShorts #KonCauHe #VanHoaTayNguyen #KHo #DiSanVanHoa #AudioStory"
-                                else:
-                                    _st2, _sd2 = short_title, short_desc
-                                _is_kar_s2 = "karaoke" in f"{_st2} {vf.get('name', '')}".lower()
-                                _st2 = enforce_immutable_title(_st2, is_karaoke=_is_kar_s2, is_short=True, filename_hint=vf.get("name", ""))
-                                _sd2 = enforce_immutable_description_7part(_sd2, title=_st2, is_karaoke=_is_kar_s2)
-                                req2s = yt2.videos().insert(
-                                    part="snippet,status",
-                                    body={
-                                        "snippet": {"title": _st2, "description": _sd2, "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"},
-                                        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
-                                    },
-                                    media_body=MediaFileUpload(str(local_short), chunksize=8 * 1024 * 1024, resumable=True),
-                                )
-                                resp2s = None
-                                while resp2s is None:
-                                    _, resp2s = req2s.next_chunk()
-                                svid2 = resp2s["id"]
-                                log.info("ĐÃ ĐĂNG YOUTUBE SHORTS [Giữa Đại Ngàn]: %s -> https://www.youtube.com/shorts/%s (Full link: %s)", _st2, svid2, _full2_in_list or _full2_url)
-                                if _kch_post_shorts_comment(yt2, svid2, _full2_in_list or _full2_url, title=_st2, channel_name='Giữa Đại Ngàn'):
-                                    log.info('Đã đăng bình luận dẫn link 16:9 dưới Shorts Kênh 2: %s', svid2)
-                            except Exception as _s2e:
-                                log.error("Lỗi đăng YouTube Shorts [Giữa Đại Ngàn] (%s): %s", vf["name"], _s2e)
-                        if ky:
-                            done_shorts_kys.add(ky)
+                        make_shorts_clip(local_src, local_short)
+                        if need_s1:
+                            _is_kar_s1 = "karaoke" in f"{short_title} {vf.get('name', '')}".lower()
+                            st1 = enforce_immutable_title(short_title, is_karaoke=_is_kar_s1, is_short=True, filename_hint=vf.get("name", ""))
+                            sd1 = enforce_immutable_description_7part(short_desc, title=st1, is_karaoke=_is_kar_s1)
+                            req = yt.videos().insert(
+                                part="snippet,status",
+                                body={"snippet": {"title": st1, "description": sd1, "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"}, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
+                                media_body=MediaFileUpload(str(local_short), chunksize=8 * 1024 * 1024, resumable=True),
+                            )
+                            resp = None
+                            while resp is None:
+                                _, resp = req.next_chunk()
+                            svid = resp["id"]
+                            short_url = f"https://www.youtube.com/shorts/{svid}"
+                            _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, "yt_shorts_ch1", "YouTube Shorts 9:16", short_url, allow_global_lock=False)
+                            _yt1_recent_titles.add(_kch_norm_key(st1))
+                            log.info("ĐÃ ĐĂNG YOUTUBE SHORTS [Truyện cổ]: %s -> %s", st1, short_url)
+                            _kch_post_shorts_comment(yt, svid, full_in_list_url or full_yt_url, title=st1, channel_name="Kon Cau He")
+                        if need_s2 and _yt2_api_ok:
+                            _is_kar_s2 = "karaoke" in f"{short_title} {vf.get('name', '')}".lower()
+                            st2 = enforce_immutable_title(short_title, is_karaoke=_is_kar_s2, is_short=True, filename_hint=vf.get("name", ""))
+                            sd2 = enforce_immutable_description_7part(short_desc, title=st2, is_karaoke=_is_kar_s2)
+                            req2s = yt2.videos().insert(
+                                part="snippet,status",
+                                body={"snippet": {"title": st2, "description": sd2, "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"}, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
+                                media_body=MediaFileUpload(str(local_short), chunksize=8 * 1024 * 1024, resumable=True),
+                            )
+                            resp2s = None
+                            while resp2s is None:
+                                _, resp2s = req2s.next_chunk()
+                            svid2 = resp2s["id"]
+                            short_url2 = f"https://www.youtube.com/shorts/{svid2}"
+                            _hist_obj = _kch_record_dest_published(drive, vf["id"], stem, "yt_shorts_ch2", "YouTube Shorts 9:16 [Giữa Đại Ngàn]", short_url2, allow_global_lock=False)
+                            _yt2_recent_titles.add(_kch_norm_key(st2))
+                            log.info("ĐÃ ĐĂNG YOUTUBE SHORTS [Giữa Đại Ngàn]: %s -> %s", st2, short_url2)
                         uploaded_shorts += 1
                     except Exception as _se:
                         if "quotaExceeded" in str(_se):
-                            log.warning("YouTube API chạm hạn mức ngày — tạm dừng đăng bù Shorts, sẽ tự tiếp tục vào ngày mai.")
+                            _yt1_api_ok = False
+                            log.warning("YouTube Shorts chạm hạn mức ngày — tạm dừng.")
                             break
                         log.error("Lỗi đăng YouTube Shorts (%s): %s", vf["name"], _se)
                     finally:
                         for _p in (local_src, local_short):
                             if _p.exists():
                                 _p.unlink(missing_ok=True)
-    for _def_fid, _def_stem in list(_KCH_DEFERRED_TRASH_9X16):
-        try:
-            drive.files().update(fileId=_def_fid, body={"trashed": True}).execute()
-            log.info("[AUTO-CLEAN DEFERRED DONE] Da xoa MP4 9:16 sau YouTube Shorts: %s (%s)", _def_stem, _def_fid)
-        except Exception as _de:
-            log.warning("[AUTO-CLEAN DEFERRED WARN] %s", _de)
-        if _def_stem:
-            try:
-                _safe_stem = str(_def_stem).replace("'", "\\'")
-                _txts = drive.files().list(q=f"name = '{_safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
-                for _tf in _txts:
-                    try:
-                        drive.files().update(fileId=_tf["id"], body={"trashed": True}).execute()
-                    except Exception:
-                        pass
-            except Exception as _te:
-                log.warning("[AUTO-CLEAN DEFERRED TXT WARN] %s", _te)
-    _KCH_DEFERRED_TRASH_9X16.clear()
 
-    log.info("HOÀN TẤT ĐỒNG BỘ GITHUB ACTIONS -> YOUTUBE & FACEBOOK.")
+    for _def_fid, _def_stem in list(_KCH_DEFERRED_TRASH_9X16):
+        _kch_trash_drive_media(drive, _def_fid, _def_stem, reason="fb_9x16_done")
+    _KCH_DEFERRED_TRASH_9X16.clear()
+    log.info("HOÀN TẤT ĐỒNG BỘ GITHUB ACTIONS -> YOUTUBE & FACEBOOK (V3 PER-DEST GUARD).")
 
 
 # KONCAUHE_DEDUPE_PATCH
@@ -1814,9 +1996,6 @@ try:
 except Exception:
     def _kch_post_shorts_comment(*args, **kwargs):
         return False
-
-if __name__ == "__main__":
-    main()
 
 # >>> KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_START >>>
 KCH_INSTRUMENTAL_PL_TITLE = "Hòa Tấu Nhạc Cụ Tây Nguyên"
@@ -1889,3 +2068,7 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
             return kept
         return items
 # <<< KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_END <<<
+
+
+if __name__ == "__main__":
+    main()

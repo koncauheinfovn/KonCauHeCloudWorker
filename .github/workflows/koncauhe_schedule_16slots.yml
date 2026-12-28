@@ -20,7 +20,7 @@ on:
         required: false
         default: ""
 concurrency:
-  group: koncauhe-schedule-16slots-${{ github.run_id }}
+  group: koncauhe-schedule-16slots-singleton
   cancel-in-progress: false
 permissions:
   contents: write
