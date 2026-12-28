@@ -36,7 +36,7 @@ IGNORE_PLAYLIST_RE = re.compile(r"(Karaoke|Font|Hướng\s*dẫn)", re.IGNORECAS
 BOOK_PLAYLIST_RE = re.compile(r"(Điều\s*Cha\s*Ông|Tiểu\s*Thuyết)", re.IGNORECASE)
 MAIN_BOOK_PLAYLIST_RE = re.compile(r"Điều\s*Cha\s*Ông\s*Không\s*Thể\s*Ngờ\s*Tới", re.IGNORECASE)
 DUP_BOOK_PLAYLIST_RE = re.compile(
-    r"(Điều\s*Cha\s*Ông|Đấng\s*Emmanuel|Đấng\s*từ\s*trời|Kỳ\s*0*27\b)",
+    r"(Điều\s*Cha\s*Ông|Đấng\s*Emmanuel|Đấng\s*từ\s*trời|Kỳ\s*0*27\b|(?:^|\b)KCH[\s_]+\d{8}.*BOOK|BOOK\s*0*1\b)",
     re.IGNORECASE,
 )
 KY27_RE = re.compile(r"(?:^|[\s\|\-–—:(\[])(?:Kỳ|Ky|KY|Tập|Tap)\s*0*27\b", re.IGNORECASE)
@@ -596,6 +596,55 @@ def merge_and_clean_book_playlists(yt, channel_name: str, channel_id: str = None
     print(f"  [MERGE-CLEAN] === END merge_and_clean_book_playlists for '{channel_name}' ===")
     return main_pl_id
 
+def standardize_professional_playlists(yt, channel_name: str):
+    print(f"\n  [STD-PL] === START standardize_professional_playlists for '{channel_name}' ===")
+    playlists = _fetch_all_playlists(yt)
+    title_to_id = {p.get("snippet", {}).get("title", "").strip(): p["id"] for p in playlists}
+    for pl in playlists:
+        pl_id = pl["id"]
+        sn = pl.get("snippet", {})
+        title = sn.get("title", "").strip()
+        target = None
+        if re.match(r"^RN\s+KONCAUHE\b", title, re.IGNORECASE):
+            target = "Suy Niệm Lời Chúa & Hạnh Các Thánh"
+        elif re.search(r"karaoke", title, re.IGNORECASE) and re.search(r"[\-–—]\s*KONCAUHE", title, re.IGNORECASE):
+            target = "Karaoke Thánh Ca K'Ho"
+        elif re.search(r"h[oò]a\s*t[aấ]u", title, re.IGNORECASE) and re.search(r"[\-–—]\s*KONCAUHE", title, re.IGNORECASE):
+            target = "Hòa Tấu Nhạc Cụ Tây Nguyên"
+        if not target or title == target:
+            continue
+        if target in title_to_id and title_to_id[target] != pl_id:
+            target_id = title_to_id[target]
+            src_items = _fetch_playlist_items(yt, pl_id, title)
+            dst_items = _fetch_playlist_items(yt, target_id, target)
+            dst_vids = {it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId") for it in dst_items}
+            all_moved = True
+            for it in src_items:
+                vid = it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId")
+                if not vid or vid in dst_vids:
+                    continue
+                try:
+                    yt.playlistItems().insert(part="snippet", body={"snippet": {"playlistId": target_id, "resourceId": {"kind": "youtube#video", "videoId": vid}}}).execute()
+                    dst_vids.add(vid)
+                    print(f"  [STD-PL] Moved vid={vid} from '{title}' -> '{target}'")
+                except Exception as e:
+                    all_moved = False
+                    print(f"  [STD-PL] [ERROR] Move vid={vid} failed: {e}")
+            if all_moved:
+                try:
+                    yt.playlists().delete(id=pl_id).execute()
+                    print(f"  [STD-PL] Deleted duplicate playlist '{title}' ({pl_id})")
+                except Exception as e:
+                    print(f"  [STD-PL] [ERROR] Delete '{title}' failed: {e}")
+        else:
+            try:
+                yt.playlists().update(part="snippet", body={"id": pl_id, "snippet": {"title": target, "description": sn.get("description", "")}}).execute()
+                title_to_id[target] = pl_id
+                print(f"  [STD-PL] Renamed '{title}' -> '{target}' ({pl_id})")
+            except Exception as e:
+                print(f"  [STD-PL] [ERROR] Rename '{title}' -> '{target}' failed: {e}")
+    print(f"  [STD-PL] === END standardize_professional_playlists for '{channel_name}' ===")
+
 
 def process_youtube_channel(ch: dict):
     yt = ch["service"]
@@ -710,6 +759,8 @@ def process_youtube_channel(ch: dict):
 
     # 4. Merge & clean duplicate book playlists (Kỳ 27), remove dead/dup items, normalize & reorder main book playlist
     merge_and_clean_book_playlists(yt, name, ch["channel_id"], karaoke_pl_vids)
+    # 5. Standardize professional playlist names (RN KONCAUHE, Karaoke, Hòa Tấu)
+    standardize_professional_playlists(yt, name)
 
 
 def process_facebook_page(page_name: str, page_id: str, token: str):
