@@ -18,6 +18,24 @@ PRIORITY_FB_VIDEOS = {
     "1206117449254754": ["1593130282575929"],
 }
 
+STRIP_EP_PREFIX_IDS = {
+    # Kênh 1 - Karaoke bị gắn nhầm Kỳ XX |
+    "R1EnoKgatic", "8dojZYeaG5o", "qCpIoagjuH8", "n7JMzra3-Pk",
+    # Kênh 2 - Karaoke bị gắn nhầm Kỳ XX |
+    "fpJw4xQGFjQ", "amD4vAj7RiM", "YmhXdp3AKwY", "OSMDai3RH20",
+    "xFBz_nEyhNQ", "VOgS6F-sQwU", "m7aJ2jeJJ5c", "fcNtVa8AH5o", "pdcZnUltRuo",
+    # Video Chương 49 Sách Sáng thế bị gắn nhầm Kỳ XX |
+    "O1fBf_ONaFg",
+}
+
+FORCE_EP_NUM_MAP = {
+    "kmrBmgcDjSw": 9,
+}
+
+IGNORE_PLAYLIST_RE = re.compile(r"(Karaoke|Font|Hướng\s*dẫn)", re.IGNORECASE)
+BOOK_PLAYLIST_RE = re.compile(r"(Điều\s*Cha\s*Ông|Tiểu\s*Thuyết)", re.IGNORECASE)
+TITLE_EP_PREFIX_RE = re.compile(r"^Kỳ\s+\d+\s*\|\s*", re.IGNORECASE)
+
 AUTHOR_CHECK_RE = re.compile(
     r"(Gioan\s+K['’']?\s*Minh|C\.Ss\.R\.?|Linh\s+mục\s+Gioan|Lm\.?\s*Gioan|Tác\s*giả|tác\s*giả|của\s+Gioan)",
     re.IGNORECASE,
@@ -32,6 +50,7 @@ FORBIDDEN_REPLACEMENTS = [
 ]
 
 EPISODE_RE = re.compile(r"(?:^|[\s\|\-–—:(\[])(?:Kỳ|Ky|KY|Tập|Tap)\s*0*(\d{1,3})\b", re.IGNORECASE)
+TITLE_KY_ONLY_RE = re.compile(r"(?:^|[\s\|\-–—:(\[])Kỳ\s*0*(\d{1,3})\b", re.IGNORECASE)
 EPISODE_STRIP_RE = re.compile(
     r"(?:[\|\-–—:,]\s*)?(?:Kỳ|Ky|KY|Tập|Tap)\s*0*\d{1,3}\s*(?:[\|\-–—:,]\s*)?",
     re.IGNORECASE,
@@ -144,6 +163,10 @@ def strip_author_info(text: str) -> str:
     return out
 
 
+def strip_ep_prefix(title: str) -> str:
+    return TITLE_EP_PREFIX_RE.sub("", (title or "").strip()).strip()
+
+
 def extract_episode_num(title: str, desc: str = ""):
     for txt in (title or "", desc or ""):
         m = EPISODE_RE.search(txt)
@@ -157,10 +180,23 @@ def extract_episode_num(title: str, desc: str = ""):
     return None
 
 
+def extract_title_ky_num(title: str):
+    m = TITLE_KY_ONLY_RE.search(title or "")
+    if m:
+        try:
+            num = int(m.group(1))
+            if 1 <= num <= 999:
+                return num
+        except ValueError:
+            pass
+    return None
+
+
 def normalize_episode_title(title: str, ep_num: int) -> str:
     prefix = f"Kỳ {ep_num:02d} | "
     rest = (title or "").strip()
     rest = re.sub(r"^(?:Kỳ|Ky|KY|Tập|Tap)\s*0*\d{1,3}\s*[\|\-–—:]\s*", "", rest, flags=re.IGNORECASE).strip()
+    rest = re.sub(rf"^0*{ep_num}\s*[\.\-–—:]\s*", "", rest).strip()
     rest = EPISODE_STRIP_RE.sub(" ", rest)
     rest = re.sub(r"\s{2,}", " ", rest)
     rest = re.sub(r"^[\|\-–—:,;\s]+|[\|\-–—:,;\s]+$", "", rest).strip()
@@ -202,6 +238,10 @@ def process_youtube_channel(ch: dict):
     print(f"\n================ YOUTUBE CHANNEL: {name} ({ch['channel_id']}) ================")
 
     target_vids = list(PRIORITY_YT_IDS)
+    for vid in list(STRIP_EP_PREFIX_IDS) + list(FORCE_EP_NUM_MAP.keys()):
+        if vid not in target_vids:
+            target_vids.append(vid)
+
     if uploads_id:
         try:
             pl_res = yt.playlistItems().list(part="contentDetails", playlistId=uploads_id, maxResults=50).execute()
@@ -212,43 +252,17 @@ def process_youtube_channel(ch: dict):
         except Exception as e:
             print(f"  [WARN] Cannot list uploads playlist {uploads_id}: {e}")
 
-    video_map = {}
-    for i in range(0, len(target_vids), 50):
-        batch = target_vids[i:i + 50]
-        try:
-            v_res = yt.videos().list(part="snippet", id=",".join(batch)).execute()
-            for v in v_res.get("items", []):
-                video_map[v["id"]] = v
-        except Exception as e:
-            print(f"  [WARN] videos.list batch error: {e}")
-
-    for vid, v in video_map.items():
-        sn = v.get("snippet", {})
-        if sn.get("channelId") != ch["channel_id"]:
-            continue
-        old_title = sn.get("title", "")
-        old_desc = sn.get("description", "")
-        is_k26 = vid in PRIORITY_YT_IDS
-        has_author = bool(AUTHOR_CHECK_RE.search(old_desc))
-        if has_author or is_k26:
-            new_desc = strip_author_info(old_desc)
-            if new_desc != old_desc:
-                print(f"  [YT-CHECK] {vid} (K26={is_k26}, has_author={has_author}) | DESC CHANGED")
-                print(f"    BEFORE (first 200): {old_desc[:200]!r}")
-                print(f"    AFTER  (first 200): {new_desc[:200]!r}")
-                if update_yt_video_snippet(yt, v, old_title, new_desc, "strip_author"):
-                    sn["description"] = new_desc
-            else:
-                print(f"  [YT-CHECK] {vid} (K26={is_k26}) | desc already clean")
-
-    # Playlists: normalize episode titles and reorder ascending
+    # Load all playlists first so Karaoke playlist items are also fetched and cleaned
+    playlists = []
     try:
         playlists = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute().get("items", [])
     except Exception as e:
         print(f"  [WARN] Cannot list playlists: {e}")
-        return
 
     print(f"  [YT-PLAYLISTS] Found {len(playlists)} playlists")
+    playlist_data = []
+    karaoke_pl_vids = set()
+
     for pl in playlists:
         pl_id = pl["id"]
         pl_title = pl.get("snippet", {}).get("title", pl_id)
@@ -269,21 +283,98 @@ def process_youtube_channel(ch: dict):
             except Exception as e:
                 print(f"  [WARN] Cannot list playlistItems for '{pl_title}': {e}")
                 break
+        playlist_data.append((pl_id, pl_title, items))
+        is_karaoke_pl = bool(re.search(r"karaoke", pl_title, re.IGNORECASE))
+        for it in items:
+            vid = it.get("contentDetails", {}).get("videoId") or it.get("snippet", {}).get("resourceId", {}).get("videoId")
+            if vid:
+                if is_karaoke_pl:
+                    karaoke_pl_vids.add(vid)
+                if vid not in target_vids:
+                    target_vids.append(vid)
 
+    video_map = {}
+    for i in range(0, len(target_vids), 50):
+        batch = target_vids[i:i + 50]
+        try:
+            v_res = yt.videos().list(part="snippet", id=",".join(batch)).execute()
+            for v in v_res.get("items", []):
+                video_map[v["id"]] = v
+        except Exception as e:
+            print(f"  [WARN] videos.list batch error: {e}")
+
+    # 1. Strip mistakenly added "Kỳ XX | " prefix from Karaoke videos and O1fBf_ONaFg
+    for vid, v in video_map.items():
+        sn = v.get("snippet", {})
+        if sn.get("channelId") != ch["channel_id"]:
+            continue
+        old_title = sn.get("title", "")
+        old_desc = sn.get("description", "")
+        is_strip_target = (
+            vid in STRIP_EP_PREFIX_IDS
+            or vid in karaoke_pl_vids
+            or ("karaoke" in old_title.lower())
+        )
+        if is_strip_target and TITLE_EP_PREFIX_RE.search(old_title):
+            new_title = strip_ep_prefix(old_title)
+            if new_title and new_title != old_title:
+                print(f"  [YT-STRIP-EP] {vid} | '{old_title}' -> '{new_title}'")
+                if update_yt_video_snippet(yt, v, new_title, old_desc, "strip_ep_prefix"):
+                    sn["title"] = new_title
+        elif is_strip_target:
+            print(f"  [YT-STRIP-OK] {vid} | '{old_title}' (no Kỳ XX | prefix)")
+
+    # 2. Force fix specific video episode numbers (e.g. kmrBmgcDjSw -> Kỳ 09 | ...)
+    for vid, ep_num in FORCE_EP_NUM_MAP.items():
+        v = video_map.get(vid)
+        if not v:
+            continue
+        sn = v.get("snippet", {})
+        if sn.get("channelId") != ch["channel_id"]:
+            continue
+        old_title = sn.get("title", "")
+        old_desc = sn.get("description", "")
+        new_title = re.sub(r"^Kỳ\s+08\s*\|\s*09\.\s*", f"Kỳ {ep_num:02d} | ", old_title, flags=re.IGNORECASE)
+        if new_title == old_title:
+            new_title = normalize_episode_title(old_title, ep_num)
+        new_desc = strip_author_info(old_desc)
+        if new_title != old_title or new_desc != old_desc:
+            print(f"  [YT-FORCE-EP] {vid} | '{old_title}' -> '{new_title}' (desc_changed={new_desc != old_desc})")
+            if update_yt_video_snippet(yt, v, new_title, new_desc, f"force_K{ep_num:02d}"):
+                sn["title"] = new_title
+                sn["description"] = new_desc
+        else:
+            print(f"  [YT-FORCE-OK] {vid} | '{old_title}'")
+
+    # 3. Strip author info from descriptions
+    for vid, v in video_map.items():
+        sn = v.get("snippet", {})
+        if sn.get("channelId") != ch["channel_id"]:
+            continue
+        old_title = sn.get("title", "")
+        old_desc = sn.get("description", "")
+        is_k26 = vid in PRIORITY_YT_IDS
+        has_author = bool(AUTHOR_CHECK_RE.search(old_desc))
+        if has_author or is_k26:
+            new_desc = strip_author_info(old_desc)
+            if new_desc != old_desc:
+                print(f"  [YT-CHECK] {vid} (K26={is_k26}, has_author={has_author}) | DESC CHANGED")
+                print(f"    BEFORE (first 200): {old_desc[:200]!r}")
+                print(f"    AFTER  (first 200): {new_desc[:200]!r}")
+                if update_yt_video_snippet(yt, v, old_title, new_desc, "strip_author"):
+                    sn["description"] = new_desc
+            else:
+                print(f"  [YT-CHECK] {vid} (K26={is_k26}) | desc already clean")
+
+    # 4. Book playlists only: normalize episode titles and reorder ascending
+    for pl_id, pl_title, items in playlist_data:
         if not items:
             continue
+        if IGNORE_PLAYLIST_RE.search(pl_title):
+            print(f"  [YT-PLAYLIST-SKIP] '{pl_title}' ({pl_id}) - ignored (Karaoke/Font/Hướng dẫn)")
+            continue
 
-        pl_vids = [it.get("contentDetails", {}).get("videoId") for it in items if it.get("contentDetails", {}).get("videoId")]
-        missing_vids = [vid for vid in pl_vids if vid not in video_map]
-        for i in range(0, len(missing_vids), 50):
-            batch = missing_vids[i:i + 50]
-            try:
-                v_res = yt.videos().list(part="snippet", id=",".join(batch)).execute()
-                for v in v_res.get("items", []):
-                    video_map[v["id"]] = v
-            except Exception as e:
-                print(f"  [WARN] playlist videos.list batch error: {e}")
-
+        is_book_pl = bool(BOOK_PLAYLIST_RE.search(pl_title)) or (pl_id == "PLZ7KsLwdktwE")
         ep_entries = []
         for idx, it in enumerate(items):
             sn_it = it.get("snippet", {})
@@ -291,7 +382,18 @@ def process_youtube_channel(ch: dict):
             v = video_map.get(vid)
             v_title = (v.get("snippet", {}).get("title", "") if v else sn_it.get("title", ""))
             v_desc = (v.get("snippet", {}).get("description", "") if v else sn_it.get("description", ""))
-            ep_num = extract_episode_num(v_title, v_desc)
+
+            if vid in STRIP_EP_PREFIX_IDS or vid in karaoke_pl_vids or ("karaoke" in v_title.lower()):
+                continue
+
+            if vid in FORCE_EP_NUM_MAP:
+                ep_num = FORCE_EP_NUM_MAP[vid]
+            elif is_book_pl:
+                ep_num = extract_episode_num(v_title, v_desc)
+            else:
+                # For non-book playlists, only touch videos that already have "Kỳ \d+" in their own title
+                ep_num = extract_title_ky_num(v_title)
+
             if ep_num is not None:
                 if v and v.get("snippet", {}).get("channelId") == ch["channel_id"]:
                     new_title = normalize_episode_title(v_title, ep_num)
@@ -307,28 +409,32 @@ def process_youtube_channel(ch: dict):
             sorted_entries = sorted(ep_entries, key=lambda x: (x[0], x[1]))
             current_order = [x[2]["id"] for x in ep_entries]
             desired_order = [x[2]["id"] for x in sorted_entries]
-            if current_order != desired_order:
-                print(f"  [YT-PLAYLIST-REORDER] '{pl_title}' ({pl_id}) - {len(sorted_entries)} episode videos")
-                for new_pos, (ep_num, _, it) in enumerate(sorted_entries):
-                    item_id = it["id"]
-                    resource_id = it.get("snippet", {}).get("resourceId", {})
-                    try:
-                        yt.playlistItems().update(
-                            part="snippet",
-                            body={
-                                "id": item_id,
-                                "snippet": {
-                                    "playlistId": pl_id,
-                                    "resourceId": resource_id,
-                                    "position": new_pos,
+            if current_order != desired_order or pl_id == "PLZ7KsLwdktwE":
+                if current_order != desired_order:
+                    print(f"  [YT-PLAYLIST-REORDER] '{pl_title}' ({pl_id}) - {len(sorted_entries)} episode videos")
+                    for new_pos, (ep_num, _, it) in enumerate(sorted_entries):
+                        item_id = it["id"]
+                        resource_id = it.get("snippet", {}).get("resourceId", {})
+                        try:
+                            yt.playlistItems().update(
+                                part="snippet",
+                                body={
+                                    "id": item_id,
+                                    "snippet": {
+                                        "playlistId": pl_id,
+                                        "resourceId": resource_id,
+                                        "position": new_pos,
+                                    },
                                 },
-                            },
-                        ).execute()
-                        print(f"    pos {new_pos}: K{ep_num:02d} ({resource_id.get('videoId')}) OK")
-                    except Exception as e:
-                        print(f"    pos {new_pos}: K{ep_num:02d} ({resource_id.get('videoId')}) ERROR: {e}")
-            else:
-                print(f"  [YT-PLAYLIST-OK] '{pl_title}' ({pl_id}) already sorted ({len(sorted_entries)} eps)")
+                            ).execute()
+                            print(f"    pos {new_pos}: K{ep_num:02d} ({resource_id.get('videoId')}) OK")
+                        except Exception as e:
+                            print(f"    pos {new_pos}: K{ep_num:02d} ({resource_id.get('videoId')}) ERROR: {e}")
+                else:
+                    order_str = ", ".join(f"K{ep:02d}:{it.get('snippet', {}).get('resourceId', {}).get('videoId')}" for ep, _, it in sorted_entries)
+                    print(f"  [YT-PLAYLIST-OK] '{pl_title}' ({pl_id}) already sorted ({len(sorted_entries)} eps): [{order_str}]")
+        else:
+            print(f"  [YT-PLAYLIST-INFO] '{pl_title}' ({pl_id}) - {len(ep_entries)} episode videos (no reorder needed)")
 
 
 def process_facebook_page(page_name: str, page_id: str, token: str):
