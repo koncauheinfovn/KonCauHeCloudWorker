@@ -196,7 +196,7 @@ def normalize_episode_title(title: str, ep_num: int) -> str:
     prefix = f"Kỳ {ep_num:02d} | "
     rest = (title or "").strip()
     rest = re.sub(r",?\s*trích\s+trong\b.*$", "", rest, flags=re.IGNORECASE).strip()
-    
+    rest = re.sub(r",?\s*trích\s+tron.*$", "", rest, flags=re.IGNORECASE).strip()
     rest = re.sub(r"Kính\s+mời\s+quý\s+khán\s+thính\s+giả\s+lắng\s+nghe\s+", "", rest, flags=re.IGNORECASE).strip()
     rest = re.sub(r"^(?:Kỳ|Ky|KY|Tập|Tap)\s*0*\d{1,3}\s*[\|\-–—:]\s*", "", rest, flags=re.IGNORECASE).strip()
     rest = re.sub(rf"^0*{ep_num}\s*[\.\-–—:]\s*", "", rest).strip()
