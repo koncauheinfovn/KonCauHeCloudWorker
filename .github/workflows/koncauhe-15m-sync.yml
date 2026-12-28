@@ -50,7 +50,7 @@ jobs:
           FB_TOKEN_DADONG: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
         run: |
           set -o pipefail
-          (python3 reassemble_drive_chunks.py && python3 enhance_drive_before_publish.py && python3 github_drive_to_social.py) 2>&1 | tee run_sync.log
+          (python3 -u reassemble_drive_chunks.py && python3 -u github_drive_to_social.py) 2>&1 | tee run_sync.log
 
       # KONCAUHE_GITHUB_SOCIAL_INTERACTIONS
       - name: Auto-Reply & Moderate Social Interactions (2 YouTube + 2 Facebook + Analytics)
