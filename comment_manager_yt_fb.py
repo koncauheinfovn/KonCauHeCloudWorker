@@ -323,6 +323,10 @@ def get_youtube_channels():
     if build is None:
         return []
     candidates = []
+    for fn in ("token_youtube_comments.json", "token_youtube_playlist.json", "token_youtube.json"):
+        c = _creds_from_file(BASE_DIR / fn)
+        if c:
+            candidates.append((fn, c))
     for label, env_key in (
         ("YT_CH1_ENV", "YOUTUBE_TOKEN_JSON"),
         ("YT_CH2_ENV", "YOUTUBE_TOKEN_2_JSON"),
@@ -332,10 +336,6 @@ def get_youtube_channels():
             c = _creds_from_json_str(raw)
             if c:
                 candidates.append((label, c))
-    for fn in ("token_youtube_comments.json", "token_youtube_playlist.json", "token_youtube.json"):
-        c = _creds_from_file(BASE_DIR / fn)
-        if c:
-            candidates.append((fn, c))
 
     seen_channel_ids = set()
     channels = []
