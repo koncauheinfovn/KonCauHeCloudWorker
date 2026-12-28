@@ -31,7 +31,20 @@ def enforce_immutable_title(title, is_karaoke=False, is_short=False, filename_hi
     hint = str(filename_hint or "")
     is_karaoke_eff = bool(is_karaoke) or bool(_kch_re.search(r"(?i)\bkaraoke\b", f"{t} {hint}"))
     if is_karaoke_eff:
-        t = _kch_re.sub(r"(?i)^k[ỳy]\s*\d+\s*\|\s*", "", t).strip()
+        t = _kch_re.sub(r"(?i)^(?:k[ỳy]|t[ậa]p)\s*0*\d{1,3}\s*[\|\-–—:\.]\s*", "", t).strip()
+        mk = _kch_re.search(r"(?i)(?:^|[\s\|\-–—:(\[_\.])(?:bài|bai)\s*0*(\d{1,3})\b", f"{hint} {t}")
+        if mk:
+            bai_num = int(mk.group(1))
+            sub = _kch_re.sub(r"^[^\wÀ-ỹĐđ\"'(\[ ]+", "", t).strip()
+            sub = _kch_re.sub(r"(?i)^(?:k[ỳy]|t[ậa]p)\s*0*\d{1,3}\s*[\|\-–—:\.]\s*", "", sub).strip()
+            sub = _kch_re.sub(r"(?i)^(?:bài|bai)\s*0*\d{1,3}\s*[\|\-–—:\.]?\s*", "", sub).strip()
+            sub = _kch_re.sub(r"^[^\wÀ-ỹĐđ\"'(\[ ]+", "", sub).strip()
+            sub = _kch_re.sub(r"(?i)^(?:k[ỳy]|t[ậa]p)\s*0*\d{1,3}\s*[\|\-–—:\.]\s*", "", sub).strip()
+            sub = _kch_re.sub(r"\s+", " ", sub).strip(" ,.;|-")
+            prefix = f"Bài {bai_num:02d} | "
+            if sub:
+                return (prefix + sub)[:100].rstrip(" ,.;|-")
+            return f"Bài {bai_num:02d}"
         return t[:100].rstrip(" ,.;|-")
     if not is_short:
         m = _kch_re.search(r"(?i)\bk[ỳy]\s*0*(\d+)\b", t) or _kch_re.search(r"(?i)(?:^|[^a-z])k[ỳy]\s*0*(\d+)\b", hint)
