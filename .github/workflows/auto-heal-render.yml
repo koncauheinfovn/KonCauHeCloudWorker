@@ -1,18 +1,21 @@
-name: KONCAUHE Auto-Heal Render (AI Self-Fix)
+name: KONCAUHE Watchdog & Auto-Heal v2 (5-Tier)
 
 on:
+  schedule:
+    - cron: '*/20 * * * *'
   workflow_run:
     workflows:
       - "KonCauHe 15m Auto Sync (Drive -> YouTube & Facebook)"
       - "2. KONCAUHE Cloud Render — Full HD 16:9 & 9:16"
       - "3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)"
+      - "KONCAUHE Cloud OMR Pro v2 (24/7)"
       - "Sync Instrumental YouTube Playlist"
       - "Sync YouTube Book Playlists (KONCAUHE)"
     types: [completed]
   workflow_dispatch:
     inputs:
       failed_run_id:
-        description: "Run ID cần kiểm tra/sửa lỗi (tùy chọn)"
+        description: "Run ID can kiem tra/sua loi (tuy chon)"
         required: false
         default: ""
 
@@ -21,16 +24,20 @@ permissions:
   actions: write
 
 concurrency:
-  group: koncauhe-auto-heal-render
+  group: koncauhe-watchdog-auto-heal-v2
   cancel-in-progress: false
 
 jobs:
-  auto_heal:
+  watchdog_auto_heal:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
-           (github.event.workflow_run.conclusion == 'failure' &&
-            !contains(github.event.workflow_run.head_commit.message, '[auto-heal]')) }}
+      ${{ github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch' ||
+          ((github.event.workflow_run.conclusion == 'failure' ||
+            github.event.workflow_run.conclusion == 'timed_out' ||
+            github.event.workflow_run.conclusion == 'cancelled') &&
+           !contains(github.event.workflow_run.head_commit.message, '[auto-heal]')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,11 +45,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run Auto-Heal Engine
+      - name: Install Drive API dependencies
+        run: pip install -q google-api-python-client google-auth
+      - name: Run Watchdog & Auto-Heal v2 Engine
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
           FAILED_RUN_ID: ${{ github.event.workflow_run.id || inputs.failed_run_id }}
           FAILED_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id || '' }}
-          FAILED_WORKFLOW_NAME: ${{ github.event.workflow_run.name || 'manual-dispatch' }}
-        run: python3 scripts/auto_heal_render.py
+          FAILED_WORKFLOW_NAME: ${{ github.event.workflow_run.name || github.event_name }}
+          FAILED_CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
+          DRIVE_QUEUE_FOLDER_ID: "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+          TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+        run: python3 -u scripts/auto_heal_render.py
