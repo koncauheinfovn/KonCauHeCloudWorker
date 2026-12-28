@@ -4,6 +4,95 @@ try:
 except ImportError:
     from mp4_integrity_guard import verify_or_repair_mp4
 from youtube_auto_playlist import route_video_to_playlist
+# >>> KONCAUHE_IMMUTABLE_RULES_START >>>
+import re as _kch_re
+
+def strip_author_and_forbidden(text):
+    if not text:
+        return ""
+    s = str(text)
+    s = _kch_re.sub(r"(?im)^.*(?:Gioan\s+K['’]?\s*Minh|C\.Ss\.R\.?|Linh\s*mục\s*Gioan|Lm\.?\s*Gioan).*$", "", s)
+    s = _kch_re.sub(r"(?i)(?:Gioan\s+K['’]?\s*Minh|C\.Ss\.R\.?|Linh\s*mục\s*Gioan|Lm\.?\s*Gioan)", "", s)
+    s = _kch_re.sub(r"(?im)^\s*Tác\s*giả\s*:.*$", "", s)
+    s = _kch_re.sub(r"(?i)\btác\s*giả\s+[^\n,.;|)]+", "", s)
+    s = _kch_re.sub(r"(?i)\bcủa\s+Gioan\b[^\n,.;|)]*", "", s)
+    s = _kch_re.sub(r"(?i)\bđộc\s*giả\b", "quý khán thính giả", s)
+    s = _kch_re.sub(r"(?i)\b(?:dân\s*tộc\s*thiểu\s*số|dân\s*tộc\s*ít\s*người|người\s*dân\s*tộc|đồng\s*bào)\b", "cộng đồng người K'Ho", s)
+    s = _kch_re.sub(r"[ \t]+([,.;:!?])", r"\1", s)
+    s = _kch_re.sub(r"([,;:\|])\s*([,;:\|])+", r"\1", s)
+    s = _kch_re.sub(r"[ \t]{2,}", " ", s)
+    s = _kch_re.sub(r"(?m)^[ \t]+|[ \t]+$", "", s)
+    s = _kch_re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+def enforce_immutable_title(title, is_karaoke=False, is_short=False, filename_hint=""):
+    t = strip_author_and_forbidden(title or "")
+    t = _kch_re.sub(r"\s+", " ", t).strip()
+    hint = str(filename_hint or "")
+    is_karaoke_eff = bool(is_karaoke) or bool(_kch_re.search(r"(?i)\bkaraoke\b", f"{t} {hint}"))
+    if is_karaoke_eff:
+        t = _kch_re.sub(r"(?i)^k[ỳy]\s*\d+\s*\|\s*", "", t).strip()
+        return t[:100].rstrip(" ,.;|-")
+    if not is_short:
+        m = _kch_re.search(r"(?i)\bk[ỳy]\s*0*(\d+)\b", t) or _kch_re.search(r"(?i)(?:^|[^a-z])k[ỳy]\s*0*(\d+)\b", hint)
+        if m:
+            num = int(m.group(1))
+            sub = _kch_re.sub(r"(?i)^k[ỳy]\s*\d+\s*[\|:\-]\s*", "", t).strip()
+            sub = _kch_re.sub(r"(?i)^kính\s+mời\s+quý\s+khán\s+thính\s+giả\s+lắng\s+nghe\s+", "", sub).strip()
+            sub = _kch_re.sub(r"(?i),\s*trích\s+tron[g]?.*$", "", sub).strip()
+            sub = _kch_re.sub(r"^\d{1,3}[\.\-\)]\s*", "", sub).strip()
+            sub = _kch_re.sub(r"\s+", " ", sub).strip(" ,.;|-")
+            prefix = f"Kỳ {num:02d} | "
+            if sub:
+                return (prefix + sub)[:100].rstrip(" ,.;|-")
+            return f"Kỳ {num:02d}"
+    return t[:100].rstrip(" ,.;|-")
+
+
+def enforce_immutable_description_7part(desc, title="", is_karaoke=False):
+    s = strip_author_and_forbidden(desc or "")
+    raw_paras = [p.strip() for p in _kch_re.split(r"\n\s*\n", s) if p.strip()]
+    seen_norm = set()
+    paras = []
+    for p in raw_paras:
+        norm = _kch_re.sub(r"\s+", " ", p).strip().lower()
+        if not norm or norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        paras.append(p)
+    hashtag_paras = []
+    body_paras = []
+    for p in paras:
+        tokens = p.split()
+        if tokens and all(tok.startswith("#") for tok in tokens):
+            hashtag_paras.append(p)
+        else:
+            body_paras.append(p)
+    joined_lower = "\n\n".join(body_paras).lower()
+    if "koncauhe.info.vn" not in joined_lower:
+        official_block = (
+            "Các kênh chính thức:\n"
+            "- Website: https://koncauhe.info.vn\n"
+            "- YouTube: Truyện cổ & Giữa Đại Ngàn @koncauhechannel\n"
+            "- Facebook: Kon Cau He & DA DONG"
+        )
+        body_paras.append(official_block)
+        joined_lower = "\n\n".join(body_paras).lower()
+    if (not is_karaoke) and ("git kah tơngai" not in joined_lower):
+        closing = "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm — Xin Đấng Emmanuel luôn ở cùng quý khán thính giả."
+        body_paras.append(closing)
+    deduped_tags = []
+    seen_tags = set()
+    for hp in hashtag_paras:
+        for tok in hp.split():
+            tl = tok.lower()
+            if tl not in seen_tags:
+                seen_tags.add(tl)
+                deduped_tags.append(tok)
+    if deduped_tags:
+        body_paras.append(" ".join(deduped_tags))
+    return "\n\n".join(body_paras).strip()
+# <<< KONCAUHE_IMMUTABLE_RULES_END <<<
 
 # >>> KONCAUHE_PUBLISH_OPTIONS_LATEST_PATCH_START >>>
 def _koncauhe_ensure_fields_has_modified_time(_fields):
@@ -1313,6 +1402,9 @@ def main():
             stem = Path(vf["name"]).stem
             post_meta = match_asset(post_files, stem)
             title, desc, tags = parse_post(read_post_text(drive, post_meta), stem) if post_meta else (stem[:95], stem, ["KonCauHe"])
+            _is_kar_yt = "karaoke" in f"{title} {vf.get('name', '')}".lower()
+            title = enforce_immutable_title(title, is_karaoke=_is_kar_yt, is_short=False, filename_hint=vf.get("name", ""))
+            desc = enforce_immutable_description_7part(desc, title=title, is_karaoke=_is_kar_yt)
             _stem_key = "_stem:" + _kch_stem_base(stem)
             if _stem_key in yt_long_by_ky or _kch_norm_key(title) in _yt1_recent_titles:
                 log.info("[DEDUPE-YT] Bỏ qua vì đã đăng YouTube 16:9 trước đó: %s", title)
@@ -1431,6 +1523,9 @@ def main():
             post_meta = match_asset(post_files, stem)
             title, desc, _ = parse_post(read_post_text(drive, post_meta), stem) if post_meta else (stem[:95], stem, [])
             title, caption = _kch_build_clean_post(title, desc, platform="facebook")
+            _is_kar_fb = "karaoke" in f"{title} {vf.get('name', '')}".lower()
+            title = enforce_immutable_title(title, is_karaoke=_is_kar_fb, is_short=False, filename_hint=vf.get("name", ""))
+            caption = enforce_immutable_description_7part(caption, title=title, is_karaoke=_is_kar_fb)
             local_mp4 = tmp_dir / vf["name"]
             log.info("Đang tải Facebook 9:16 từ Drive: %s", vf["name"])
             download_file(drive, vf["id"], local_mp4)
@@ -1554,6 +1649,9 @@ def main():
                     log.info("Đã cắt YouTube Shorts %.1fs: %s", clip_dur, short_title)
 
                     try:
+                        _is_kar_s1 = "karaoke" in f"{short_title} {vf.get('name', '')}".lower()
+                        short_title = enforce_immutable_title(short_title, is_karaoke=_is_kar_s1, is_short=True, filename_hint=vf.get("name", ""))
+                        short_desc = enforce_immutable_description_7part(short_desc, title=short_title, is_karaoke=_is_kar_s1)
                         req = yt.videos().insert(
                             part="snippet,status",
                             body={
@@ -1590,6 +1688,9 @@ def main():
                                         _sd2 += "\n\n#Shorts #YouTubeShorts #KonCauHe #VanHoaTayNguyen #KHo #DiSanVanHoa #AudioStory"
                                 else:
                                     _st2, _sd2 = short_title, short_desc
+                                _is_kar_s2 = "karaoke" in f"{_st2} {vf.get('name', '')}".lower()
+                                _st2 = enforce_immutable_title(_st2, is_karaoke=_is_kar_s2, is_short=True, filename_hint=vf.get("name", ""))
+                                _sd2 = enforce_immutable_description_7part(_sd2, title=_st2, is_karaoke=_is_kar_s2)
                                 req2s = yt2.videos().insert(
                                     part="snippet,status",
                                     body={
