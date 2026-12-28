@@ -1,0 +1,45 @@
+name: Fix Social Posts Remove Author & Renumber Playlists
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fix-posts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install google-api-python-client google-auth google-auth-oauthlib requests
+
+      - name: Decode YouTube tokens
+        env:
+          KCH_TOKEN_YT_B64: ${{ secrets.KCH_TOKEN_YT_B64 }}
+          KCH_TOKEN_YT_PL_B64: ${{ secrets.KCH_TOKEN_YT_PL_B64 }}
+        run: |
+          if [ -n "$KCH_TOKEN_YT_B64" ]; then
+            echo "$KCH_TOKEN_YT_B64" | base64 -d > token_youtube.json
+          fi
+          if [ -n "$KCH_TOKEN_YT_PL_B64" ]; then
+            echo "$KCH_TOKEN_YT_PL_B64" | base64 -d > token_youtube_playlist.json
+          fi
+
+      - name: Run fix_social_posts_remove_author.py
+        env:
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_2_ACCESS_TOKEN: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_2_ID: ${{ secrets.FB_PAGE_2_ID }}
+          FB_TOKEN_KONCAUHE: ${{ secrets.FB_TOKEN_KONCAUHE }}
+          FB_TOKEN_DADONG: ${{ secrets.FB_TOKEN_DADONG }}
+        run: python3 fix_social_posts_remove_author.py
