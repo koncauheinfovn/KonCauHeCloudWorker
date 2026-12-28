@@ -441,7 +441,7 @@ def _kch_load_pub_hist(drive):
     except Exception as e:
         log.warning("Khong doc duoc PUBLISHED_HISTORY.json: %s", e)
     return None, {"published_kys": [1, 2, 3, 4, 5], "published_stems": [], "records": []}
-
+_KCH_DEFERRED_TRASH_9X16 = []
 def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
     try:
         from googleapiclient.http import MediaInMemoryUpload
@@ -466,19 +466,23 @@ def _kch_record_and_cleanup_published(drive, file_id, stem, platform, url):
         else:
             drive.files().create(body={"name": "PUBLISHED_HISTORY.json", "parents": ["1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"]}, media_body=media).execute()
         if file_id and url and "DUPLICATE" not in str(url):
-            try:
-                drive.files().update(fileId=file_id, body={"trashed": True}).execute()
-                log.info("[AUTO-CLEAN DRIVE] Da xoa MP4 da xuat ban: %s (%s)", stem, file_id)
-            except Exception as ce:
-                log.warning("[AUTO-CLEAN WARN] %s", ce)
-            if stem:
-                safe_stem = stem.replace("'", "\'")
-                txts = drive.files().list(q=f"name = '{safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
-                for tf in txts:
-                    try:
-                        drive.files().update(fileId=tf["id"], body={"trashed": True}).execute()
-                    except Exception:
-                        pass
+            if "facebook" in str(platform or "").lower():
+                _KCH_DEFERRED_TRASH_9X16.append((file_id, stem))
+                log.info("[AUTO-CLEAN DEFERRED] Giu tam 9:16 cho YouTube Shorts: %s (%s)", stem, file_id)
+            else:
+                try:
+                    drive.files().update(fileId=file_id, body={"trashed": True}).execute()
+                    log.info("[AUTO-CLEAN DRIVE] Da xoa MP4 da xuat ban: %s (%s)", stem, file_id)
+                except Exception as ce:
+                    log.warning("[AUTO-CLEAN WARN] %s", ce)
+                if stem:
+                    safe_stem = stem.replace("'", "\'")
+                    txts = drive.files().list(q=f"name = '{safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
+                    for tf in txts:
+                        try:
+                            drive.files().update(fileId=tf["id"], body={"trashed": True}).execute()
+                        except Exception:
+                            pass
     except Exception as e:
         log.warning("Auto-record/cleanup warn: %s", e)
 # === KCH_SOCIAL_HISTORY_CLEANUP_V2_END ===
@@ -1533,7 +1537,13 @@ def main():
                     local_short = tmp_dir / f"short_{vf['name']}"
                     log.info("Đang tải bản 9:16 để cắt YouTube Shorts: %s", vf["name"])
                     try:
-                        download_file(drive, vf["id"], local_src)
+                        _fb_cached = tmp_dir / vf["name"]
+                        if _fb_cached.exists() and _fb_cached.stat().st_size > 10000:
+                            import shutil as _shutil_short
+                            _shutil_short.copy2(_fb_cached, local_src)
+                            log.info("Dùng lại bản 9:16 cục bộ cho YouTube Shorts: %s", vf["name"])
+                        else:
+                            download_file(drive, vf["id"], local_src)
                     except Exception as _dl_err:
                         _dl_msg = str(_dl_err)
                         if "404" in _dl_msg or "File not found" in _dl_msg or "notFound" in _dl_msg:
@@ -1609,6 +1619,24 @@ def main():
                         for _p in (local_src, local_short):
                             if _p.exists():
                                 _p.unlink(missing_ok=True)
+    for _def_fid, _def_stem in list(_KCH_DEFERRED_TRASH_9X16):
+        try:
+            drive.files().update(fileId=_def_fid, body={"trashed": True}).execute()
+            log.info("[AUTO-CLEAN DEFERRED DONE] Da xoa MP4 9:16 sau YouTube Shorts: %s (%s)", _def_stem, _def_fid)
+        except Exception as _de:
+            log.warning("[AUTO-CLEAN DEFERRED WARN] %s", _de)
+        if _def_stem:
+            try:
+                _safe_stem = str(_def_stem).replace("'", "\\'")
+                _txts = drive.files().list(q=f"name = '{_safe_stem}.txt' and trashed = false", fields="files(id,name)").execute().get("files", [])
+                for _tf in _txts:
+                    try:
+                        drive.files().update(fileId=_tf["id"], body={"trashed": True}).execute()
+                    except Exception:
+                        pass
+            except Exception as _te:
+                log.warning("[AUTO-CLEAN DEFERRED TXT WARN] %s", _te)
+    _KCH_DEFERRED_TRASH_9X16.clear()
 
     log.info("HOÀN TẤT ĐỒNG BỘ GITHUB ACTIONS -> YOUTUBE & FACEBOOK.")
 
