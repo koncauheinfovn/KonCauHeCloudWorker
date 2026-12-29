@@ -206,7 +206,7 @@ jobs:
               ep_raw = data.get("episode")
               ep_dict = ep_raw if isinstance(ep_raw, dict) else {}
               ep_num = str(ep_dict.get("number") or data.get("episode_number") or data.get("ky") or "0")
-              sv_ok = any(k in sv.upper() for k in ("3.", "9.", "10.", "V9", "V10", "GEMINI", "OMR"))
+              sv_ok = any(k in sv.upper() for k in ("3.", "4.", "5.", "9.", "10.", "V4", "V5", "V9", "V10", "GEMINI", "OMR"))
               if input_ky and input_ky != "0":
                   if ep_num == input_ky and sv_ok:
                       chosen, chosen_data = f, data
