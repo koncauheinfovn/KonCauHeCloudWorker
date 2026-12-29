@@ -1,445 +1,506 @@
 #!/usr/bin/env python3
-"""KONCAUHE Watchdog & Auto-Heal Engine v2 (5-Tier Self-Healing)."""
+"""KONCAUHE Autonomous Watchdog, Self-Healing & Self-Maintenance Engine v3.
+
+Rewritten from scratch following 4 strict SRE engineering stages:
+1. OBSERVE & READ: Fetch real GitHub Actions failure logs (.zip) + live Drive queue/progress state.
+2. DIAGNOSE & CLASSIFY: Separate Transient vs Non-Code (404/Quota/Guard) vs Real Code Bugs.
+3. SAFE SELF-REPAIR: Dynamic Gemini model discovery (zero 404s) + 3-layer Verification Gate
+   (unique snippet match, py_compile + ast.parse, diff-size guard) + rollback on failure + anti-loop lock.
+4. SELF-MAINTENANCE: Unstick hung RUNNING_ queue files (>60m), enforce 3-strike BLOCKED_FAILED_
+   quarantine, reset stale LIVE_PIPELINE_PROGRESS.json, write WATCHDOG_HEALTH_STATUS.json, exit 0.
+"""
+
+import ast
 import base64
+import gzip
 import io
 import json
 import os
+import py_compile
 import re
 import subprocess
+import sys
+import urllib.error
 import urllib.request
 import zipfile
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-# KCH_DETERMINISTIC_NO_RERUN: Never auto-rerun deterministic guard/schema/quota errors
-DETERMINISTIC_NO_RERUN_PATTERNS = (
-    "KARAOKE GUARD", "AUDIOSTORY GUARD", "QUEUE GUARD", "PRO GUARDRAIL",
-    "BLOCKED_BY_CODE_LOCK", "STRICT_GEMINI_AUDIO_REQUIRED", "quotaExceeded",
-    "CIRCUIT BREAKER", "SyntaxError", "NameError", "IndentationError",
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaInMemoryUpload
+
+REPO = os.environ.get("GITHUB_REPOSITORY", "koncauheinfovn/KonCauHeCloudWorker")
+GH_TOKEN = (os.environ.get("GITHUB_TOKEN") or "").strip()
+GEMINI_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
+QUEUE_FOLDER_ID = os.environ.get("DRIVE_QUEUE_FOLDER_ID", "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH")
+ERROR_LOGS_FOLDER_ID = os.environ.get("DRIVE_ERROR_LOGS_FOLDER_ID", "1j7rrdp7Ag8jQljwvE53bQacjN1HFueiS")
+EVENT_NAME = os.environ.get("EVENT_NAME", "schedule")
+FAILED_RUN_ID = (os.environ.get("FAILED_RUN_ID") or "").strip()
+FAILED_WORKFLOW_ID = (os.environ.get("FAILED_WORKFLOW_ID") or "").strip()
+FAILED_WORKFLOW_NAME = (os.environ.get("FAILED_WORKFLOW_NAME") or "").strip()
+FAILED_CONCLUSION = (os.environ.get("FAILED_CONCLUSION") or "").strip()
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+VN_TZ = timezone(timedelta(hours=7))
+
+MONITORED_WORKFLOWS = (
+    "koncauhe-15m-sync.yml",
+    "koncauhe_cloud_render.yml",
+    "koncauhe_schedule_16slots.yml",
+    "karaoke_omr_pro_cloud.yml",
+    "koncauhe_sync_instrumental_playlist.yml",
+    "sync_youtube_playlists.yml",
+)
+
+TRANSIENT_PATTERNS = (
+    "ConnectionResetError",
+    "BrokenPipeError",
+    "ConnectionAbortedError",
+    "TimeoutError",
+    "timed out",
+    "ssl.SSLError",
+    "HTTP Error 502",
+    "HTTP Error 503",
+    "HTTP Error 504",
+    "The runner has received a shutdown signal",
+)
+
+NON_CODE_PATTERNS = (
+    "File not found:",
+    "HttpError 404",
+    "quotaExceeded",
+    "uploadLimitExceeded",
+    "invalid_grant",
+    "Token has been expired or revoked",
+    "KARAOKE GUARD",
+    "AUDIOSTORY GUARD",
+    "QUEUE GUARD",
+    "PRO GUARDRAIL",
+    "BLOCKED_BY_CODE_LOCK",
+    "STRICT_GEMINI_AUDIO_REQUIRED",
+    "CIRCUIT BREAKER",
+)
+
+ALLOWED_REPAIR_FILES = (
+    "scripts/koncauhe_cloud_render.py",
+    "scripts/cloud_omr_worker.py",
+    "scripts/comment_manager_yt_fb.py",
+    "github_drive_to_social.py",
+    "github_recall_social.py",
 )
 
 
-REPO = os.environ.get("GITHUB_REPOSITORY", "koncauheinfovn/KonCauHeCloudWorker").strip()
-GH_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
-GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-FAILED_RUN_ID = os.environ.get("FAILED_RUN_ID", "").strip()
-FAILED_WF_ID = os.environ.get("FAILED_WORKFLOW_ID", "").strip()
-FAILED_WF_NAME = os.environ.get("FAILED_WORKFLOW_NAME", "").strip()
-FAILED_CONCLUSION = os.environ.get("FAILED_CONCLUSION", "").strip().lower()
-EVENT_NAME = os.environ.get("EVENT_NAME", "schedule").strip().lower()
-DRIVE_QUEUE_FOLDER_ID = os.environ.get("DRIVE_QUEUE_FOLDER_ID", "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH").strip()
-
-VN_TZ = timezone(timedelta(hours=7))
-
-MONITORED_WORKFLOWS = [
-    ("koncauhe-15m-sync.yml", "KonCauHe 15m Auto Sync (Drive -> YouTube & Facebook)"),
-    ("koncauhe_cloud_render.yml", "2. KONCAUHE Cloud Render — Full HD 16:9 & 9:16"),
-    ("koncauhe_schedule_16slots.yml", "3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)"),
-    ("karaoke_omr_pro_cloud.yml", "KONCAUHE Cloud OMR Pro v2 (24/7)"),
-    ("koncauhe_sync_instrumental_playlist.yml", "Sync Instrumental YouTube Playlist"),
-    ("sync_youtube_playlists.yml", "Sync YouTube Book Playlists (KONCAUHE)"),
-]
-
-NON_CODE_PATTERNS = [
-    "invalid_grant",
-    "Token has been expired or revoked",
-    "quotaExceeded",
-    "rateLimitExceeded",
-    "uploadLimitExceeded",
-    "401 Unauthorized",
-    "insufficientPermissions",
-]
-
-TRANSIENT_PATTERNS = [
-    "ConnectionResetError",
-    "RemoteDisconnected",
-    "Read timed out",
-    "502 Bad Gateway",
-    "503 Service Unavailable",
-    "504 Gateway Timeout",
-    "Temporary failure in name resolution",
-    "SSLEOFError",
-    "The operation timed out",
-]
-
-ALLOWED_ROOT_FILES = {"github_drive_to_social.py"}
-
-
-def now_vn_str():
+def now_vn_str() -> str:
     return datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S +07:00")
 
 
-def run_cmd(cmd, check=False):
-    p = subprocess.run(cmd, shell=True, text=True, capture_output=True)
-    if check and p.returncode != 0:
-        raise RuntimeError(f"Command failed ({p.returncode}): {cmd}\n{p.stdout}\n{p.stderr}")
-    return p
+# ============================================================================
+# GOOGLE DRIVE & GITHUB API HELPERS
+# ============================================================================
+def _load_drive_token() -> dict | None:
+    for key in ("GDRIVE_TOKEN_JSON", "GOOGLE_DRIVE_TOKEN_JSON", "GOOGLE_TOKEN_JSON"):
+        raw = (os.environ.get(key) or "").strip()
+        if raw.startswith("{"):
+            return json.loads(raw)
+    b64 = (os.environ.get("KCH_TOKEN_DRIVE_B64") or "").strip()
+    if b64:
+        raw_b = base64.b64decode(b64)
+        try:
+            raw_b = gzip.decompress(raw_b)
+        except Exception:
+            pass
+        return json.loads(raw_b.decode("utf-8"))
+    return None
 
 
-def gh_request(url, method="GET", payload=None, binary=False):
+def build_drive_service():
+    tok = _load_drive_token()
+    if not tok:
+        return None
+    creds = Credentials.from_authorized_user_info(tok)
+    if creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
+
+
+def drive_upsert_json(drive, folder_id: str, filename: str, payload: dict) -> str:
+    if not drive:
+        return ""
+    body_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    media = MediaInMemoryUpload(body_bytes, mimetype="application/json", resumable=False)
+    q = f"'{folder_id}' in parents and name = '{filename}' and trashed = false"
+    res = drive.files().list(q=q, fields="files(id)", pageSize=5).execute().get("files", [])
+    if res:
+        fid = res[0]["id"]
+        drive.files().update(fileId=fid, media_body=media).execute()
+        return fid
+    created = drive.files().create(
+        body={"name": filename, "parents": [folder_id]}, media_body=media, fields="id"
+    ).execute()
+    return created.get("id", "")
+
+
+def gh_api(path: str, method: str = "GET", payload: dict | None = None, raw_bytes: bool = False):
+    url = path if path.startswith("http") else f"https://api.github.com{path}"
     headers = {
-        "Authorization": f"Bearer {GH_TOKEN}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "KONCAUHE-Watchdog-AutoHeal/2.0",
+        "User-Agent": "KONCAUHE-Watchdog-v3",
     }
+    if GH_TOKEN:
+        headers["Authorization"] = f"Bearer {GH_TOKEN}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=45) as resp:
         raw = resp.read()
-        return raw if binary else json.loads(raw.decode("utf-8") or "{}")
+        if raw_bytes:
+            return raw
+        return json.loads(raw.decode("utf-8")) if raw else {}
 
 
-def build_drive_service():
+# ============================================================================
+# STAGE 1: OBSERVE & READ (GITHUB LOGS + DRIVE QUEUE + PROGRESS)
+# ============================================================================
+def fetch_run_failure_log(run_id: str) -> str:
+    """Download and unzip real GitHub Actions run logs, extracting error tail."""
     try:
-        from google.oauth2.credentials import Credentials
-        from google.auth.transport.requests import Request
-        from googleapiclient.discovery import build
-    except Exception as e:
-        print(f"[WATCHDOG] Thieu thu vien Google Drive API: {e}")
-        return None
+        zbytes = gh_api(f"/repos/{REPO}/actions/runs/{run_id}/logs", raw_bytes=True)
+        chunks = []
+        with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+            for name in sorted(zf.namelist()):
+                if not name.endswith(".txt"):
+                    continue
+                txt = zf.read(name).decode("utf-8", errors="ignore")
+                if any(k in txt for k in ("Traceback", "Error:", "RuntimeError", "HttpError", "exit code 1", "FAILED")):
+                    chunks.append(f"=== {name} ===\n" + "\n".join(txt.splitlines()[-90:]))
+        return "\n\n".join(chunks)[-12000:]
+    except Exception as exc:
+        print(f"[STAGE1 WARN] Could not fetch logs for run {run_id}: {exc}", flush=True)
+        return ""
 
-    raw_json = ""
-    b64_val = os.environ.get("KCH_TOKEN_DRIVE_B64", "").strip()
-    if b64_val:
+
+def scan_monitored_workflows() -> list[dict]:
+    summary = []
+    for wf in MONITORED_WORKFLOWS:
         try:
-            raw_json = base64.b64decode(b64_val).decode("utf-8")
-        except Exception:
-            raw_json = ""
-    if not raw_json:
-        for key in ("GDRIVE_TOKEN_JSON", "GOOGLE_DRIVE_TOKEN_JSON", "DRIVE_TOKEN_JSON", "GOOGLE_TOKEN_JSON", "TOKEN_JSON"):
-            val = os.environ.get(key, "").strip()
-            if val.startswith("{"):
-                raw_json = val
-                break
-    if not raw_json:
-        return None
+            data = gh_api(f"/repos/{REPO}/actions/workflows/{wf}/runs?per_page=1")
+            runs = data.get("workflow_runs") or []
+            if runs:
+                r = runs[0]
+                summary.append({
+                    "workflow": wf,
+                    "name": r.get("name", wf),
+                    "run_id": r.get("id"),
+                    "run_number": r.get("run_number"),
+                    "status": r.get("status"),
+                    "conclusion": r.get("conclusion"),
+                    "updated_at": r.get("updated_at"),
+                    "html_url": r.get("html_url"),
+                })
+        except Exception as exc:
+            summary.append({"workflow": wf, "status": "api_error", "detail": str(exc)[:120]})
+    return summary
+
+
+# ============================================================================
+# STAGE 2: DIAGNOSE & CLASSIFY ROOT CAUSE
+# ============================================================================
+def classify_failure(log_text: str) -> tuple[str, str, str, int]:
+    """Return (category, reason, rel_file, err_line).
+    category in {'non_code', 'transient', 'code_bug', 'unknown'}
+    """
+    for pat in NON_CODE_PATTERNS:
+        if pat in log_text:
+            return "non_code", f"Loi du lieu/han muc/guard ({pat})", "", 0
+
+    for pat in TRANSIENT_PATTERNS:
+        if pat in log_text:
+            return "transient", f"Loi mang/tam thoi ({pat})", "", 0
+
+    # Extract Python traceback target file inside repo
+    matches = re.findall(r'File "[^"]*KonCauHeCloudWorker/([^"]+\.py)", line (\d+)', log_text)
+    if matches:
+        rel_file, line_str = matches[-1]
+        if rel_file in ALLOWED_REPAIR_FILES:
+            return "code_bug", f"Python exception tai {rel_file}:{line_str}", rel_file, int(line_str)
+        return "non_code", f"Ngoai danh sach tu sua an toan ({rel_file}:{line_str})", rel_file, int(line_str)
+
+    return "unknown", "Khong tim thay Traceback Python ro rang trong log", "", 0
+
+
+# ============================================================================
+# STAGE 3: SAFE SELF-REPAIR (DYNAMIC GEMINI MODEL DISCOVERY + VERIFICATION GATE)
+# ============================================================================
+def discover_gemini_models() -> list[str]:
+    """Dynamically query Gemini API for active generateContent models (zero hardcoded 404s)."""
+    fallback = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"]
+    if not GEMINI_KEY:
+        return []
     try:
-        creds = Credentials.from_authorized_user_info(json.loads(raw_json))
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        return build("drive", "v3", credentials=creds, cache_discovery=False)
-    except Exception as e:
-        print(f"[WATCHDOG] Loi ket noi Drive: {e}")
-        return None
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}"
+        req = urllib.request.Request(url, headers={"User-Agent": "KONCAUHE-Watchdog-v3"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        avail = []
+        for m in data.get("models") or []:
+            methods = m.get("supportedGenerationMethods") or []
+            nm = str(m.get("name") or "").replace("models/", "")
+            if "generateContent" in methods and nm.startswith("gemini-") and "embedding" not in nm and "image" not in nm:
+                avail.append(nm)
+        # Rank: prefer flash 2.5+/3+ first, then pro 2.5+/3+
+        def _rank(name: str) -> tuple[int, str]:
+            if "flash" in name and ("2.5" in name or "3" in name):
+                return (0, name)
+            if "pro" in name and ("2.5" in name or "3" in name):
+                return (1, name)
+            if "flash" in name:
+                return (2, name)
+            return (3, name)
+
+        ranked = sorted(set(avail), key=_rank)
+        return ranked[:4] if ranked else fallback
+    except Exception as exc:
+        print(f"[STAGE3 WARN] Model discovery fallback: {exc}", flush=True)
+        return fallback
 
 
-def parse_rfc3339(ts_str):
-    try:
-        return datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
-    except Exception:
-        return None
-
-
-def is_workflow_running(wf_file):
-    try:
-        runs = gh_request(f"https://api.github.com/repos/{REPO}/actions/workflows/{wf_file}/runs?per_page=3").get("workflow_runs") or []
-        return any(r.get("status") in ("queued", "in_progress") for r in runs)
-    except Exception:
-        return False
-
-
-def dispatch_workflow(wf_id_or_file):
-    try:
-        gh_request(f"https://api.github.com/repos/{REPO}/actions/workflows/{wf_id_or_file}/dispatches", method="POST", payload={"ref": "main"}, binary=True)
-        return True
-    except Exception as e:
-        print(f"[WATCHDOG WARN] Khong dispatch duoc {wf_id_or_file}: {e}")
-        return False
-
-
-def tier1_heartbeat_and_orphan_recovery(drive):
-    report = {"recovered_running": [], "max_retry_locked": [], "retriggered_omr": [], "progress_reset": False}
-    if not drive:
-        return report
-
-    from googleapiclient.http import MediaInMemoryUpload
-    now_utc = datetime.now(timezone.utc)
-    render_busy = is_workflow_running("koncauhe_cloud_render.yml") or is_workflow_running("koncauhe_schedule_16slots.yml")
-    omr_busy = is_workflow_running("karaoke_omr_pro_cloud.yml")
-
-    try:
-        q = f"'{DRIVE_QUEUE_FOLDER_ID}' in parents and name contains 'RUNNING_' and trashed = false"
-        for f in drive.files().list(q=q, fields="files(id,name,modifiedTime)").execute().get("files", []):
-            name = f.get("name", "")
-            if not name.startswith("RUNNING_") or not name.endswith(".json"):
-                continue
-            mt = parse_rfc3339(f.get("modifiedTime"))
-            age_min = (now_utc - mt).total_seconds() / 60.0 if mt else 999
-            if age_min < 25 or render_busy:
-                continue
-            try:
-                payload = json.loads(drive.files().get_media(fileId=f["id"]).execute().decode("utf-8", errors="replace"))
-                retries = int(payload.get("watchdog_retry_count", 0)) + 1
-                payload["watchdog_retry_count"] = retries
-                payload["watchdog_last_recovered_vn"] = now_vn_str()
-                media = MediaInMemoryUpload(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
-                if retries > 3:
-                    new_name = "FAILED_MAX_RETRY_" + name[len("RUNNING_"):]
-                    drive.files().update(fileId=f["id"], body={"name": new_name}, media_body=media).execute()
-                    report["max_retry_locked"].append(new_name)
-                else:
-                    new_name = "RENDER_NOW_" + name[len("RUNNING_"):]
-                    drive.files().update(fileId=f["id"], body={"name": new_name}, media_body=media).execute()
-                    report["recovered_running"].append({"file": new_name, "retry": retries})
-            except Exception as e:
-                print(f"[TIER1 WARN] {name}: {e}")
-    except Exception as e:
-        print(f"[TIER1 WARN] RUNNING scan: {e}")
-
-    try:
-        q = f"'{DRIVE_QUEUE_FOLDER_ID}' in parents and name contains 'OMR_JOB_' and trashed = false"
-        for f in drive.files().list(q=q, fields="files(id,name,modifiedTime)").execute().get("files", []):
-            name = f.get("name", "")
-            if not name.startswith("OMR_JOB_") or not name.endswith(".json"):
-                continue
-            mt = parse_rfc3339(f.get("modifiedTime"))
-            age_min = (now_utc - mt).total_seconds() / 60.0 if mt else 999
-            if age_min >= 30 and not omr_busy:
-                if dispatch_workflow("karaoke_omr_pro_cloud.yml"):
-                    omr_busy = True
-                    report["retriggered_omr"].append(name)
-    except Exception as e:
-        print(f"[TIER1 WARN] OMR scan: {e}")
-
-    try:
-        q = f"'{DRIVE_QUEUE_FOLDER_ID}' in parents and name = 'LIVE_PIPELINE_PROGRESS.json' and trashed = false"
-        pfs = drive.files().list(q=q, fields="files(id,modifiedTime)").execute().get("files", [])
-        if pfs and not render_busy:
-            pf = pfs[0]
-            mt = parse_rfc3339(pf.get("modifiedTime"))
-            age_min = (now_utc - mt).total_seconds() / 60.0 if mt else 0
-            if age_min >= 30:
-                data = json.loads(drive.files().get_media(fileId=pf["id"]).execute().decode("utf-8", errors="replace"))
-                if data.get("active") is True or str(data.get("status", "")).upper() == "RUNNING":
-                    data["active"] = False
-                    data["status"] = "IDLE"
-                    data["stage"] = f"[Watchdog] Tu dua ve IDLE sau {int(age_min)}p khong co runner hoat dong."
-                    data["updated_at_vn"] = now_vn_str()
-                    media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
-                    drive.files().update(fileId=pf["id"], media_body=media).execute()
-                    report["progress_reset"] = True
-    except Exception as e:
-        print(f"[TIER1 WARN] Progress reset: {e}")
-
-    return report
-
-
-def tier2_collect_workflow_health():
-    statuses = []
-    latest_failed = None
-    for wf_file, wf_label in MONITORED_WORKFLOWS:
-        try:
-            runs = gh_request(f"https://api.github.com/repos/{REPO}/actions/workflows/{wf_file}/runs?per_page=3").get("workflow_runs") or []
-            if not runs:
-                statuses.append({"workflow": wf_file, "name": wf_label, "status": "no_runs"})
-                continue
-            r0 = runs[0]
-            statuses.append({
-                "workflow": wf_file, "name": wf_label, "run_id": r0.get("id"),
-                "run_number": r0.get("run_number"), "status": r0.get("status"),
-                "conclusion": r0.get("conclusion"), "updated_at": r0.get("updated_at"),
-                "html_url": r0.get("html_url"),
-            })
-            if r0.get("status") == "completed" and r0.get("conclusion") in ("failure", "timed_out") and latest_failed is None:
-                latest_failed = (str(r0.get("id")), wf_file, wf_label, str(r0.get("conclusion")))
-        except Exception as e:
-            statuses.append({"workflow": wf_file, "name": wf_label, "error": str(e)[:120]})
-    return statuses, latest_failed
-
-
-def check_loop_guard():
-    p = run_cmd("git log -n 2 --pretty=%s")
-    commits = [c.strip() for c in (p.stdout or "").splitlines() if c.strip()]
-    return not (len(commits) >= 2 and all("[auto-heal]" in c for c in commits[:2]))
-
-
-def fetch_failed_log(run_id):
-    raw_zip = gh_request(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/logs", binary=True)
-    chunks = []
-    with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
-        for name in sorted(zf.namelist()):
-            if not name.endswith(".txt"):
-                continue
-            txt = zf.read(name).decode("utf-8", errors="replace")
-            if any(k in txt for k in ("Traceback", "Error", "Exception", "Process completed with exit code", "FAILED")):
-                chunks.append(f"=== {name} ===\n" + "\n".join(txt.splitlines()[-120:]))
-    return "\n\n".join(chunks)[-12000:]
-
-
-def find_target_script(log_text):
-    matches = re.findall(r'File "[^"]*(scripts/[A-Za-z0-9_.-]+\.py|github_drive_to_social\.py)", line (\d+)', log_text)
-    for rel_path, line_str in reversed(matches):
-        if os.path.isfile(rel_path):
-            return rel_path, int(line_str)
-    return None, 1
-
-
-def call_gemini_fix(wf_name, log_text, rel_path, err_line, code_window):
+def request_gemini_patch(wf_name: str, log_text: str, rel_file: str, err_line: int, code_window: str) -> dict:
+    models = discover_gemini_models()
+    if not models:
+        raise RuntimeError("Missing GEMINI_API_KEY")
     prompt = (
-        "Ban la ky su Python sua loi tu dong cho he thong KONCAUHE.\n"
-        "Chi de xuat ban va toi thieu, an toan, dung cu phap Python 3.11 cho dung loi trong log.\n"
-        "Neu loi do het quota, sai token, thieu tep tren Drive, hoac khong chac chan 100%, tra can_fix=false.\n"
-        'Tra ve DUY NHAT JSON hop le: {"can_fix": true/false, "root_cause": "<=70 ky tu", '
-        '"file": "scripts/... hoac github_drive_to_social.py", "old_snippet": "...", "new_snippet": "..."}\n\n'
-        f"WORKFLOW LOI: {wf_name}\nTEP MUC TIEU: {rel_path} (quanh dong {err_line})\n\n"
-        f"--- LOG LOI ---\n{log_text[-6000:]}\n\n--- MA NGUON ---\n{code_window}\n"
+        "Ban la ky su SRE Python tu sua loi cho he thong KONCAUHE.\n"
+        "Chi de xuat ban va nho nhat, an toan, dung cu phap Python 3.11 cho dung loi trong log.\n"
+        "Neu loi do thieu tep Drive, het quota, sai token, hoac khong chac chan 100%, tra can_fix=false.\n"
+        'Tra ve DUY NHAT JSON hop le: {"can_fix": true/false, "root_cause": "<=80 ky tu", '
+        '"file": "scripts/...", "old_snippet": "...", "new_snippet": "..."}\n\n'
+        f"WORKFLOW: {wf_name}\nFILE: {rel_file} (line {err_line})\n\n"
+        f"--- LOG ---\n{log_text[-5500:]}\n\n--- CODE ---\n{code_window}\n"
     )
-    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+    }
     last_err = None
-    for model in ("gemini-2.5-flash", "gemini-2.5-pro"):
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}",
-            data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST",
+            url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
         )
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                return json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
-        except Exception as e:
-            last_err = e
-    raise RuntimeError(f"Gemini API error: {last_err}")
+                txt = data["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(txt)
+        except Exception as exc:
+            last_err = f"{model}: {exc}"
+            continue
+    raise RuntimeError(f"All Gemini models failed ({last_err})")
 
 
-def tier3_and_4_heal_run(run_id, wf_id_or_file, wf_name, conclusion):
-    result = {"run_id": run_id, "workflow": wf_name, "action": "none", "detail": ""}
+def apply_and_verify_patch(rel_file: str, old_snip: str, new_snip: str, root_cause: str) -> tuple[bool, str]:
+    """3-Layer Verification Gate: unique match + py_compile/ast.parse + diff guard + rollback."""
+    target = ROOT_DIR / rel_file
+    if rel_file not in ALLOWED_REPAIR_FILES or not target.exists():
+        return False, f"File khong hop le: {rel_file}"
+    orig = target.read_text(encoding="utf-8")
+    if not old_snip or orig.count(old_snip) != 1:
+        return False, "old_snippet khong khop duy nhat 1 vi tri"
+
+    patched = orig.replace(old_snip, new_snip, 1)
+    if len(patched) < int(len(orig) * 0.65):
+        return False, "Tu choi: ban va xoa qua 35% dung luong tep"
+
+    target.write_text(patched, encoding="utf-8")
+    try:
+        ast.parse(patched)
+        py_compile.compile(str(target), doraise=True)
+    except Exception as exc:
+        target.write_text(orig, encoding="utf-8")
+        return False, f"Rollback do loi cu phap: {exc}"
+
+    try:
+        subprocess.run(["git", "config", "user.name", "koncauhe-watchdog"], cwd=ROOT_DIR, check=True)
+        subprocess.run(["git", "config", "user.email", "watchdog@koncauhe.info.vn"], cwd=ROOT_DIR, check=True)
+        subprocess.run(["git", "add", rel_file], cwd=ROOT_DIR, check=True)
+        msg = f"auto-heal(v3): {root_cause[:65]}"
+        subprocess.run(["git", "commit", "-m", msg], cwd=ROOT_DIR, check=True)
+        subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=ROOT_DIR, check=True)
+        return True, f"Da tu sua & day ban va len main ({rel_file})"
+    except Exception as exc:
+        subprocess.run(["git", "checkout", "--", rel_file], cwd=ROOT_DIR)
+        return False, f"Rollback do loi git push: {exc}"
+
+
+def stage3_heal_failed_run(run_id: str, wf_name: str, prev_status: dict) -> dict:
     if not run_id:
-        return result
-    try:
-        run_meta = gh_request(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}")
-        run_attempt = int(run_meta.get("run_attempt") or 1)
-        if not wf_id_or_file:
-            wf_id_or_file = str(run_meta.get("workflow_id") or "")
-        if not wf_name or wf_name == "workflow_dispatch":
-            wf_name = str(run_meta.get("name") or wf_name)
-    except Exception:
-        run_attempt = 1
+        return {"action": "idle", "detail": "Khong co luot chay loi can xu ly"}
 
-    if conclusion == "timed_out" and run_attempt <= 2:
+    log_text = fetch_run_failure_log(run_id)
+    category, reason, rel_file, err_line = classify_failure(log_text)
+    print(f"[STAGE2] run={run_id} | category={category} | reason={reason}", flush=True)
+
+    # Anti-loop rate limit: max 1 auto-action per workflow per 90 minutes
+    last_heal = prev_status.get("last_heal_by_workflow") if isinstance(prev_status.get("last_heal_by_workflow"), dict) else {}
+    last_ts = float(last_heal.get(wf_name) or 0)
+    now_ts = datetime.now(timezone.utc).timestamp()
+
+    if category == "non_code":
+        return {"run_id": run_id, "workflow": wf_name, "action": "alert_non_code", "detail": reason}
+
+    if category == "transient":
+        if now_ts - last_ts < 5400:
+            return {"run_id": run_id, "workflow": wf_name, "action": "rate_limited", "detail": f"Bo qua rerun (da thu trong 90p): {reason}"}
         try:
-            gh_request(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/rerun-failed-jobs", method="POST", payload={}, binary=True)
-            result.update({"action": "rerun_transient", "detail": f"Auto-rerun timed_out (attempt {run_attempt})"})
-            return result
-        except Exception:
-            pass
+            gh_api(f"/repos/{REPO}/actions/runs/{run_id}/rerun-failed-jobs", method="POST")
+            return {"run_id": run_id, "workflow": wf_name, "action": "rerun_transient", "detail": reason, "healed_ts": now_ts}
+        except Exception as exc:
+            return {"run_id": run_id, "workflow": wf_name, "action": "rerun_failed", "detail": str(exc)[:160]}
 
-    try:
-        log_text = fetch_failed_log(run_id)
-    except Exception as e:
-        result.update({"action": "log_unavailable", "detail": str(e)[:120]})
-        return result
-
-    if not log_text.strip():
-        result.update({"action": "skip", "detail": "Khong co log loi chi tiet."})
-        return result
-
-    for pat in NON_CODE_PATTERNS:
-        if pat.lower() in log_text.lower():
-            result.update({"action": "alert_non_code", "detail": f"Loi cau hinh/token/quota: {pat}"})
-            return result
-
-    if run_attempt <= 2 and any(tp.lower() in log_text.lower() for tp in TRANSIENT_PATTERNS):
+    if category == "code_bug" and rel_file:
+        if now_ts - last_ts < 3600:
+            return {"run_id": run_id, "workflow": wf_name, "action": "rate_limited", "detail": f"Da tu sua trong 60p qua: {reason}"}
+        target = ROOT_DIR / rel_file
+        if not target.exists():
+            return {"run_id": run_id, "workflow": wf_name, "action": "alert_missing_file", "detail": rel_file}
+        lines = target.read_text(encoding="utf-8").splitlines()
+        lo = max(0, err_line - 55)
+        hi = min(len(lines), err_line + 55)
+        window = "\n".join(f"{i+1}: {lines[i]}" for i in range(lo, hi))
         try:
-            gh_request(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/rerun-failed-jobs", method="POST", payload={}, binary=True)
-            result.update({"action": "rerun_transient", "detail": "Auto-rerun loi mang/timeout tam thoi"})
-            return result
-        except Exception:
-            pass
+            fix = request_gemini_patch(wf_name, log_text, rel_file, err_line, window)
+        except Exception as exc:
+            print(f"[STAGE3 WARN] Gemini patch unavailable: {exc}", flush=True)
+            return {"run_id": run_id, "workflow": wf_name, "action": "alert_api_error", "detail": str(exc)[:200]}
 
-    if not check_loop_guard():
-        result.update({"action": "loop_guard_stop", "detail": "Dat gioi han 2 commit [auto-heal] lien tiep."})
-        return result
-    if not GEMINI_KEY:
-        result.update({"action": "no_gemini_key", "detail": "Thieu GEMINI_API_KEY."})
-        return result
+        if not fix.get("can_fix"):
+            return {"run_id": run_id, "workflow": wf_name, "action": "alert_manual_needed", "detail": str(fix.get("root_cause") or reason)}
 
-    rel_path, err_line = find_target_script(log_text)
-    if not rel_path:
-        result.update({"action": "no_target_script", "detail": "Khong xac dinh duoc tep Python trong traceback."})
-        return result
+        ok, msg = apply_and_verify_patch(
+            str(fix.get("file") or rel_file),
+            str(fix.get("old_snippet") or ""),
+            str(fix.get("new_snippet") or ""),
+            str(fix.get("root_cause") or reason),
+        )
+        return {
+            "run_id": run_id,
+            "workflow": wf_name,
+            "action": "auto_patched_main" if ok else "patch_rejected_rollback",
+            "detail": msg,
+            "root_cause": str(fix.get("root_cause") or reason),
+            "healed_ts": now_ts if ok else last_ts,
+        }
 
-    full_lines = open(rel_path, encoding="utf-8").read().splitlines()
-    window = "\n".join(f"{i+1:4d}: {full_lines[i]}" for i in range(max(0, err_line - 65), min(len(full_lines), err_line + 65)))
-    try:
-        fix = call_gemini_fix(wf_name, log_text, rel_path, err_line, window)
-    except Exception as api_exc:
-        print(f'[WATCHDOG WARN] Gemini auto-fix skipped cleanly: {api_exc}', flush=True)
-        return {'action': 'alert_api_error', 'detail': str(api_exc)[:200]}
-    if not fix.get("can_fix"):
-        result.update({"action": "no_patch", "detail": str(fix.get("root_cause") or "Khong du dieu kien tu va")})
-        return result
-
-    target_file = str(fix.get("file") or "").strip()
-    old_snip = str(fix.get("old_snippet") or "")
-    new_snip = str(fix.get("new_snippet") or "")
-    cause = re.sub(r'["\n\r]+', " ", str(fix.get("root_cause") or "auto fix")).strip()[:70]
-    allowed = (target_file in ALLOWED_ROOT_FILES) or (target_file.startswith("scripts/") and target_file.endswith(".py") and ".." not in target_file)
-    if not allowed or not old_snip.strip() or not os.path.isfile(target_file):
-        result.update({"action": "blocked", "detail": f"Tep ngoai vung cho phep: {target_file}"})
-        return result
-
-    orig = open(target_file, encoding="utf-8").read()
-    if old_snip not in orig:
-        result.update({"action": "blocked", "detail": "old_snippet khong khop chinh xac."})
-        return result
-
-    open(target_file, "w", encoding="utf-8").write(orig.replace(old_snip, new_snip, 1))
-    chk = run_cmd(f"python3 -m py_compile {target_file}")
-    if chk.returncode != 0:
-        open(target_file, "w", encoding="utf-8").write(orig)
-        result.update({"action": "rollback", "detail": f"py_compile loi: {chk.stderr[:160]}"})
-        return result
-
-    run_cmd('git config user.name "KONCAUHE Watchdog Bot"', check=True)
-    run_cmd('git config user.email "koncauhe@gmail.com"', check=True)
-    run_cmd(f"git add {target_file}", check=True)
-    run_cmd(f'git commit -m "fix(auto-heal): {cause} [auto-heal]"', check=True)
-    run_cmd("git push origin main", check=True)
-    if wf_id_or_file:
-        dispatch_workflow(wf_id_or_file)
-    result.update({"action": "patched_and_retriggered", "detail": f"{target_file}: {cause}"})
-    return result
+    return {"run_id": run_id, "workflow": wf_name, "action": "alert_unknown", "detail": reason}
 
 
-def tier5_write_health_status(drive, health_doc):
+# ============================================================================
+# STAGE 4: AUTONOMOUS SELF-MAINTENANCE (UNSTICK QUEUE + PROGRESS RESET)
+# ============================================================================
+def stage4_self_maintenance(drive, workflows_state: list[dict]) -> dict:
+    report = {"recovered_running": [], "quarantined_failed": [], "progress_reset": False}
     if not drive:
-        return
+        return report
+
+    now_utc = datetime.now(timezone.utc)
+    any_in_progress = any(w.get("status") in ("in_progress", "queued") for w in workflows_state)
+
+    # 1. Unstick RUNNING_ queue files older than 60 minutes (with 3-strike quarantine)
     try:
-        from googleapiclient.http import MediaInMemoryUpload
-        q = f"'{DRIVE_QUEUE_FOLDER_ID}' in parents and name = 'WATCHDOG_HEALTH_STATUS.json' and trashed = false"
-        fs = drive.files().list(q=q, fields="files(id)").execute().get("files", [])
-        media = MediaInMemoryUpload(json.dumps(health_doc, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
-        if fs:
-            drive.files().update(fileId=fs[0]["id"], media_body=media).execute()
-        else:
-            drive.files().create(body={"name": "WATCHDOG_HEALTH_STATUS.json", "parents": [DRIVE_QUEUE_FOLDER_ID]}, media_body=media).execute()
-    except Exception as e:
-        print(f"[TIER5 WARN] {e}")
+        q = f"'{QUEUE_FOLDER_ID}' in parents and name contains 'RUNNING_' and trashed = false"
+        files = drive.files().list(q=q, fields="files(id,name,modifiedTime)", pageSize=30).execute().get("files", [])
+        for f in files:
+            mt = datetime.fromisoformat(f["modifiedTime"].replace("Z", "+00:00"))
+            age_min = (now_utc - mt).total_seconds() / 60.0
+            if age_min > 60.0 and not any_in_progress:
+                nm = f["name"]
+                base_nm = re.sub(r"^(?:RUNNING_|RETRY\d+_)+", "", nm)
+                m_ret = re.match(r"^(?:RUNNING_)*RETRY(\d+)_", nm)
+                tries = (int(m_ret.group(1)) if m_ret else 0) + 1
+                if tries >= 3:
+                    next_nm = f"BLOCKED_FAILED_{base_nm}"
+                    report["quarantined_failed"].append(next_nm)
+                else:
+                    next_nm = f"RETRY{tries}_{base_nm}"
+                    report["recovered_running"].append(next_nm)
+                drive.files().update(fileId=f["id"], body={"name": next_nm}).execute()
+    except Exception as exc:
+        print(f"[STAGE4 WARN] Queue maintenance error: {exc}", flush=True)
+
+    # 2. Reset LIVE_PIPELINE_PROGRESS.json if stuck active > 60m with no active runs
+    try:
+        q = f"'{QUEUE_FOLDER_ID}' in parents and name = 'LIVE_PIPELINE_PROGRESS.json' and trashed = false"
+        res = drive.files().list(q=q, fields="files(id,modifiedTime)", pageSize=1).execute().get("files", [])
+        if res and not any_in_progress:
+            fid = res[0]["id"]
+            mt = datetime.fromisoformat(res[0]["modifiedTime"].replace("Z", "+00:00"))
+            if (now_utc - mt).total_seconds() > 3600:
+                raw = drive.files().get_media(fileId=fid).execute().decode("utf-8", errors="ignore")
+                prog = json.loads(raw)
+                if prog.get("active"):
+                    prog["active"] = False
+                    prog["status"] = "IDLE"
+                    prog["active_parallel_count"] = 0
+                    prog["updated_at_vn"] = now_vn_str()
+                    drive_upsert_json(drive, QUEUE_FOLDER_ID, "LIVE_PIPELINE_PROGRESS.json", prog)
+                    report["progress_reset"] = True
+    except Exception as exc:
+        print(f"[STAGE4 WARN] Progress maintenance error: {exc}", flush=True)
+
+    return report
 
 
-def main():
-    if not GH_TOKEN:
-        print("[WATCHDOG SKIP] Thieu GITHUB_TOKEN.")
-        return 0
+def load_prev_health(drive) -> dict:
+    if not drive:
+        return {}
+    try:
+        q = f"'{QUEUE_FOLDER_ID}' in parents and name = 'WATCHDOG_HEALTH_STATUS.json' and trashed = false"
+        res = drive.files().list(q=q, fields="files(id)", pageSize=1).execute().get("files", [])
+        if res:
+            raw = drive.files().get_media(fileId=res[0]["id"]).execute().decode("utf-8", errors="ignore")
+            return json.loads(raw)
+    except Exception:
+        pass
+    return {}
+
+
+def main() -> int:
+    print(f"[WATCHDOG-V3] Starting SRE cycle | event={EVENT_NAME} | failed_run={FAILED_RUN_ID or 'none'}", flush=True)
     drive = build_drive_service()
-    t1 = tier1_heartbeat_and_orphan_recovery(drive)
-    wf_statuses, latest_failed = tier2_collect_workflow_health()
+    prev_health = load_prev_health(drive)
+    workflows_state = scan_monitored_workflows()
+    maintenance = stage4_self_maintenance(drive, workflows_state)
 
-    target_run, target_wf_id, target_wf_name, target_conc = FAILED_RUN_ID, FAILED_WF_ID, FAILED_WF_NAME, FAILED_CONCLUSION
-    if not target_run and latest_failed:
-        target_run, target_wf_id, target_wf_name, target_conc = latest_failed
+    target_run = FAILED_RUN_ID
+    target_wf = FAILED_WORKFLOW_NAME
+    if not target_run:
+        for w in workflows_state:
+            if w.get("conclusion") == "failure" and w.get("run_id"):
+                target_run = str(w["run_id"])
+                target_wf = str(w.get("name") or w.get("workflow"))
+                break
 
-    heal_result = tier3_and_4_heal_run(target_run, target_wf_id, target_wf_name, target_conc) if target_run else {"action": "idle", "detail": "He thong on dinh"}
-    tier5_write_health_status(drive, {
-        "schema_version": "KONCAUHE_WATCHDOG_AUTO_HEAL_V2",
+    heal_result = stage3_heal_failed_run(target_run, target_wf, prev_health)
+
+    last_heal_map = prev_health.get("last_heal_by_workflow") if isinstance(prev_health.get("last_heal_by_workflow"), dict) else {}
+    if heal_result.get("healed_ts") and target_wf:
+        last_heal_map[target_wf] = heal_result["healed_ts"]
+
+    health_doc = {
+        "schema_version": "KONCAUHE_WATCHDOG_AUTO_HEAL_V3_SRE",
         "updated_at_vn": now_vn_str(),
         "event": EVENT_NAME,
         "repo": REPO,
-        "tier1_recovery": t1,
-        "tier2_workflows": wf_statuses,
-        "tier3_4_heal": heal_result,
-    })
-    print("[WATCHDOG v2 DONE]", json.dumps(heal_result, ensure_ascii=False))
+        "stage4_maintenance": maintenance,
+        "stage1_workflows": workflows_state,
+        "stage2_3_heal": heal_result,
+        "last_heal_by_workflow": last_heal_map,
+    }
+    drive_upsert_json(drive, QUEUE_FOLDER_ID, "WATCHDOG_HEALTH_STATUS.json", health_doc)
+    print(f"[WATCHDOG-V3 DONE] action={heal_result.get('action')} | detail={heal_result.get('detail')}", flush=True)
     return 0
 
 
