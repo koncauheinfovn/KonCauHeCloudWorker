@@ -107,11 +107,18 @@ def fetch_channel_uploads(yt):
             }
     return ch_title, vids
 
-def dedupe_and_sort_playlist(yt, pl_id: str, pl_title: str, video_meta: dict):
+def dedupe_and_sort_playlist(yt, pl_id: str, pl_title: str, video_meta: dict, remove_dead: bool = False):
     items = list_playlist_items(yt, pl_id)
-    seen, clean_items, dup_removed = set(), [], 0
+    seen, clean_items, dup_removed, dead_removed = set(), [], 0, 0
     for it in items:
         vid = it["video_id"]
+        if remove_dead and it["title"] in ("Deleted video", "Private video"):
+            try:
+                yt.playlistItems().delete(id=it["item_id"]).execute()
+                dead_removed += 1
+            except HttpError as e:
+                print(f"  [WARN] Delete dead {vid} failed: {e}")
+            continue
         if vid in seen:
             try:
                 yt.playlistItems().delete(id=it["item_id"]).execute()
@@ -134,15 +141,6 @@ def dedupe_and_sort_playlist(yt, pl_id: str, pl_title: str, video_meta: dict):
     desired = sorted(
         clean_items,
         key=lambda x: (
-            0 if (x["ep"] is not None and x["ep"] >= 1) else (1 if x["ep"] == 0 else 2),
-            x["ep"] if x["ep"] is not None else 999999,
-            x["vid_publishedAt"],
-        ),
-    )
-    # Place Ky 00 (Loi Mo Dau) at very front (index 0) ONLY if present; otherwise 1, 2, 3...
-    desired = sorted(
-        clean_items,
-        key=lambda x: (
             0 if x["ep"] is not None else 1,
             x["ep"] if x["ep"] is not None else 999999,
             x["vid_publishedAt"],
@@ -154,22 +152,29 @@ def dedupe_and_sort_playlist(yt, pl_id: str, pl_title: str, video_meta: dict):
     for target_pos, want in enumerate(desired):
         cur_pos = next(idx for idx, x in enumerate(cur) if x["item_id"] == want["item_id"])
         if cur_pos != target_pos:
-            yt.playlistItems().update(
-                part="snippet",
-                body={
-                    "id": want["item_id"],
-                    "snippet": {
-                        "playlistId": pl_id,
-                        "resourceId": {"kind": "youtube#video", "videoId": want["video_id"]},
-                        "position": target_pos,
+            try:
+                yt.playlistItems().update(
+                    part="snippet",
+                    body={
+                        "id": want["item_id"],
+                        "snippet": {
+                            "playlistId": pl_id,
+                            "resourceId": {"kind": "youtube#video", "videoId": want["video_id"]},
+                            "position": target_pos,
+                        },
                     },
-                },
-            ).execute()
-            moved = cur.pop(cur_pos)
-            cur.insert(target_pos, moved)
-            moves += 1
+                ).execute()
+                moved = cur.pop(cur_pos)
+                cur.insert(target_pos, moved)
+                moves += 1
+            except HttpError as e:
+                if "manualSortRequired" in str(e):
+                    print(f"  [SKIP MANUAL_SORT_REQUIRED] '{pl_title}' (set playlist to Manual in YouTube Studio to sort)")
+                    return
+                print(f"  [WARN] Move {want['video_id']} in '{pl_title}' failed: {e}")
+                return
 
-    print(f"  [SORTED] '{pl_title}' | total={len(cur)} | dup_removed={dup_removed} | moves={moves}")
+    print(f"  [SORTED] '{pl_title}' | total={len(cur)} | dup_removed={dup_removed} | dead_removed={dead_removed} | moves={moves}")
     for idx, it in enumerate(cur, 1):
         print(f"    #{idx:02d} | Ky={str(it['ep']):>4} | {it['video_id']} | {it['title'][:75]}")
 
@@ -208,12 +213,13 @@ def process_channel(label: str, token_json: str):
             continue
         if is_excluded(v["title"], v["duration"]):
             continue
-        if is_dieu_cha_ong(v["title"], v["description"]):
-            candidates.append(v)
+        ep = extract_ep_num(v["title"])
+        if ep is not None and is_dieu_cha_ong(v["title"], v["description"]):
+            candidates.append((ep, v))
 
-    candidates.sort(key=lambda v: (extract_ep_num(v["title"]) if extract_ep_num(v["title"]) is not None else 999999, v["publishedAt"]))
+    candidates.sort(key=lambda x: (x[0], x[1]["publishedAt"]))
     added = 0
-    for v in candidates:
+    for ep, v in candidates:
         if v["video_id"] not in existing_vids:
             try:
                 yt.playlistItems().insert(
@@ -222,16 +228,19 @@ def process_channel(label: str, token_json: str):
                 ).execute()
                 existing_vids.add(v["video_id"])
                 added += 1
-                print(f"  [ADDED MISSING] Ky={extract_ep_num(v['title'])} | {v['video_id']} | {v['title'][:75]}")
+                print(f"  [ADDED MISSING] Ky={ep} | {v['video_id']} | {v['title'][:75]}")
             except HttpError as e:
                 print(f"  [WARN] Add {v['video_id']} failed: {e}")
     print(f"Added missing AudioStory videos to '{target_pl_title}': {added}")
 
+    dedupe_and_sort_playlist(yt, target_pl_id, target_pl_title, vids, remove_dead=True)
     for p in pls:
+        if p["id"] == target_pl_id:
+            continue
         p_title = p["snippet"]["title"]
         if any(k in norm(p_title) for k in ("karaoke", "hoa tau", "khong loi", "instrumental")):
             continue
-        dedupe_and_sort_playlist(yt, p["id"], p_title, vids)
+        dedupe_and_sort_playlist(yt, p["id"], p_title, vids, remove_dead=False)
 
 def main():
     ran = 0
@@ -243,10 +252,13 @@ def main():
         if not tok:
             print(f"[SKIP] {env_key} not set")
             continue
-        process_channel(label, tok)
-        ran += 1
+        try:
+            process_channel(label, tok)
+            ran += 1
+        except Exception as e:
+            print(f"[ERROR] {label}: {e}")
     if ran == 0:
-        sys.exit("No YouTube token secrets provided!")
+        sys.exit("No YouTube channel processed!")
 
 if __name__ == "__main__":
     main()
