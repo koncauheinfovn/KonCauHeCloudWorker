@@ -690,8 +690,29 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     a_cfg = AudioMixConfig.from_job(ac)
 
     scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
-    fallback_16 = vc.get("scene_images_16x9") if isinstance(vc.get("scene_images_16x9"), list) else []
-    fallback_9 = vc.get("scene_images_9x16") if isinstance(vc.get("scene_images_9x16"), list) else []
+    def _norm_img_list(val):
+        if not isinstance(val, list):
+            return []
+        out = []
+        for x in val:
+            if isinstance(x, dict):
+                out.append(str(x.get("file_id") or x.get("drive_id") or x.get("id") or "").strip())
+            else:
+                out.append(str(x or "").strip())
+        return out
+
+    fallback_16 = (
+        _norm_img_list(vc.get("scene_images_16x9"))
+        or _norm_img_list(job.get("images_16x9"))
+        or _norm_img_list(job.get("scene_images_16x9"))
+        or _norm_img_list(vc.get("images_16x9"))
+    )
+    fallback_9 = (
+        _norm_img_list(vc.get("scene_images_9x16"))
+        or _norm_img_list(job.get("images_9x16"))
+        or _norm_img_list(job.get("scene_images_9x16"))
+        or _norm_img_list(vc.get("images_9x16"))
+    )
 
     if not scenes and (fallback_16 or fallback_9):
         n_fb = max(len(fallback_16), len(fallback_9))
@@ -761,18 +782,28 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
 
         if aspect in ("both", "16:9"):
             fb16 = str(fallback_16[idx - 1]) if (idx - 1) < len(fallback_16) else ""
-            fid16 = str(sc.get("image_16x9_drive_id") or sc.get("image_16x9_id") or sc.get("image_drive_id") or fb16).strip()
+            fid16 = str(
+                sc.get("image_16x9_drive_id") or sc.get("image_16x9_file_id") or sc.get("image_16x9_id")
+                or sc.get("image_drive_id") or sc.get("image_file_id") or fb16
+            ).strip()
             p16 = scene_dir / f"scene_{idx:02d}_16x9.png"
-            if drive_download(drive, fid16, p16, min_bytes=5000):
+            if fid16 and drive_download(drive, fid16, p16, min_bytes=5000):
                 ok_16 += 1
                 items_16.append({"audio": wav_path, "image": p16})
+            else:
+                print(f"[IMG WARN] Scene {idx} 16:9 failed/empty (id={fid16!r})", flush=True)
         if aspect in ("both", "9:16"):
             fb9 = str(fallback_9[idx - 1]) if (idx - 1) < len(fallback_9) else ""
-            fid9 = str(sc.get("image_9x16_drive_id") or sc.get("image_9x16_id") or fb9).strip()
+            fid9 = str(
+                sc.get("image_9x16_drive_id") or sc.get("image_9x16_file_id") or sc.get("image_9x16_id")
+                or sc.get("image_drive_id") or sc.get("image_file_id") or fb9
+            ).strip()
             p9 = scene_dir / f"scene_{idx:02d}_9x16.png"
-            if drive_download(drive, fid9, p9, min_bytes=5000):
+            if fid9 and drive_download(drive, fid9, p9, min_bytes=5000):
                 ok_9 += 1
                 items_9.append({"audio": wav_path, "image": p9})
+            else:
+                print(f"[IMG WARN] Scene {idx} 9:16 failed/empty (id={fid9!r})", flush=True)
 
     total = len(scenes)
     min_req = max(1, int(0.8 * total))

@@ -67,20 +67,23 @@ TRANSIENT_PATTERNS = (
     "The runner has received a shutdown signal",
 )
 
-NON_CODE_PATTERNS = (
+HARD_NON_CODE_PATTERNS = (
     "File not found:",
     "HttpError 404",
     "quotaExceeded",
     "uploadLimitExceeded",
     "invalid_grant",
     "Token has been expired or revoked",
+    "BLOCKED_BY_CODE_LOCK",
+    "CIRCUIT BREAKER",
+)
+
+RECOVERABLE_GUARD_PATTERNS = (
     "KARAOKE GUARD",
     "AUDIOSTORY GUARD",
     "QUEUE GUARD",
     "PRO GUARDRAIL",
-    "BLOCKED_BY_CODE_LOCK",
     "STRICT_GEMINI_AUDIO_REQUIRED",
-    "CIRCUIT BREAKER",
 )
 
 ALLOWED_REPAIR_FILES = (
@@ -208,26 +211,49 @@ def scan_monitored_workflows() -> list[dict]:
 # ============================================================================
 # STAGE 2: DIAGNOSE & CLASSIFY ROOT CAUSE
 # ============================================================================
+def extract_error_excerpt(log_text: str) -> str:
+    """Extract the most informative exception/error line from raw GitHub Actions logs."""
+    err_lines = []
+    for raw in log_text.splitlines():
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*", "", raw).strip()
+        if not line or line.startswith("##[endgroup]") or line.startswith("Process completed with exit code"):
+            continue
+        if any(k in line for k in ("RuntimeError:", "KeyError:", "TypeError:", "ValueError:", "AttributeError:", "IndexError:", "HttpError", "ModuleNotFoundError:", "SyntaxError:", "Exception:", "[IMG WARN]", "[PRO GUARDRAIL]", "[KARAOKE GUARD]", "[AUDIOSTORY GUARD]", "[QUEUE GUARD]")):
+            err_lines.append(line)
+    if err_lines:
+        return " | ".join(err_lines[-2:])[:280]
+    return ""
+
+
 def classify_failure(log_text: str) -> tuple[str, str, str, int]:
     """Return (category, reason, rel_file, err_line).
     category in {'non_code', 'transient', 'code_bug', 'unknown'}
+    Always preserves exact file:line and exception text instead of hiding behind generic labels.
     """
-    for pat in NON_CODE_PATTERNS:
+    excerpt = extract_error_excerpt(log_text)
+    matches = re.findall(r'File "[^"]*KonCauHeCloudWorker/([^"]+\.py)", line (\d+)', log_text)
+    rel_file, err_line = (matches[-1][0], int(matches[-1][1])) if matches else ("", 0)
+    loc = f"{rel_file}:{err_line}" if rel_file else ""
+    tail = f" | {excerpt}" if excerpt else ""
+
+    for pat in HARD_NON_CODE_PATTERNS:
         if pat in log_text:
-            return "non_code", f"Loi du lieu/han muc/guard ({pat})", "", 0
+            return "non_code", f"Loi du lieu/han muc ({pat}){(' @ ' + loc) if loc else ''}{tail}", rel_file, err_line
 
     for pat in TRANSIENT_PATTERNS:
         if pat in log_text:
-            return "transient", f"Loi mang/tam thoi ({pat})", "", 0
+            return "transient", f"Loi mang/tam thoi ({pat}){(' @ ' + loc) if loc else ''}{tail}", rel_file, err_line
 
-    # Extract Python traceback target file inside repo
-    matches = re.findall(r'File "[^"]*KonCauHeCloudWorker/([^"]+\.py)", line (\d+)', log_text)
-    if matches:
-        rel_file, line_str = matches[-1]
-        if rel_file in ALLOWED_REPAIR_FILES:
-            return "code_bug", f"Python exception tai {rel_file}:{line_str}", rel_file, int(line_str)
-        return "non_code", f"Ngoai danh sach tu sua an toan ({rel_file}:{line_str})", rel_file, int(line_str)
+    # Recoverable guards inside allowed Python files can be schema/key bugs -> allow safe auto-heal
+    if rel_file and rel_file in ALLOWED_REPAIR_FILES:
+        tag = "Guard/schema bug" if any(g in log_text for g in RECOVERABLE_GUARD_PATTERNS) else "Python exception"
+        return "code_bug", f"{tag} tai {loc}{tail}", rel_file, err_line
 
+    if rel_file:
+        return "non_code", f"Ngoai danh sach tu sua an toan ({loc}){tail}", rel_file, err_line
+
+    if excerpt:
+        return "unknown", f"Khong co Traceback repo | {excerpt}", "", 0
     return "unknown", "Khong tim thay Traceback Python ro rang trong log", "", 0
 
 
@@ -326,7 +352,7 @@ def apply_and_verify_patch(rel_file: str, old_snip: str, new_snip: str, root_cau
         subprocess.run(["git", "config", "user.name", "koncauhe-watchdog"], cwd=ROOT_DIR, check=True)
         subprocess.run(["git", "config", "user.email", "watchdog@koncauhe.info.vn"], cwd=ROOT_DIR, check=True)
         subprocess.run(["git", "add", rel_file], cwd=ROOT_DIR, check=True)
-        msg = f"auto-heal(v3): {root_cause[:65]}"
+        msg = f"[auto-heal] {root_cause[:65]}"
         subprocess.run(["git", "commit", "-m", msg], cwd=ROOT_DIR, check=True)
         subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=ROOT_DIR, check=True)
         return True, f"Da tu sua & day ban va len main ({rel_file})"
@@ -349,7 +375,7 @@ def stage3_heal_failed_run(run_id: str, wf_name: str, prev_status: dict) -> dict
     now_ts = datetime.now(timezone.utc).timestamp()
 
     if category == "non_code":
-        return {"run_id": run_id, "workflow": wf_name, "action": "alert_non_code", "detail": reason}
+        return {"run_id": run_id, "workflow": wf_name, "action": "alert_non_code", "detail": reason, "rel_file": rel_file, "err_line": err_line, "error_excerpt": extract_error_excerpt(log_text)}
 
     if category == "transient":
         if now_ts - last_ts < 5400:
