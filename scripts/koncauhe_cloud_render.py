@@ -1151,6 +1151,16 @@ def main():
             if isinstance(_vc_ass, str) and "[Events]" in _vc_ass:
                 open(_ass_p, "w", encoding="utf-8").write(_vc_ass)
                 print(f"[KCH-OMR-ASS] Nap ASS 2 hang A/B khop tung not ({w}x{h}, {len(_vc_ass)}B)", flush=True)
+            # [KCH-ASS-FAILFAST]
+            if not (isinstance(_vc_ass, str) and "[Events]" in _vc_ass):
+                _ass_did = str(_ac.get("karaoke_ass_16x9_drive_id" if _is_land else "karaoke_ass_9x16_drive_id") or _ac.get("karaoke_ass_drive_id") or "").strip()
+                if _ass_did:
+                    _dl_ass = os.path.join(_scene_dir, f"karaoke_dl_{w}x{h}.ass")
+                    if _kch_dl_prebuilt(drive, _ass_did, _dl_ass) and "[Events]" in open(_dl_ass, encoding="utf-8", errors="ignore").read():
+                        shutil.copyfile(_dl_ass, _ass_p)
+                        print(f"[KCH-ASS-FALLBACK] Tai ASS tu Drive ({w}x{h})", flush=True)
+            if include_lyrics and "Dialogue:" not in open(_ass_p, encoding="utf-8", errors="ignore").read():
+                raise RuntimeError(f"[KCH-ASS-FAILFAST] File ASS rong (0 dong Dialogue) cho {w}x{h} — dung render tranh xuat video khong chu!")
             _segs = []
             for _ki, _ks in enumerate(_k_scenes, 1):
                 _fid = str(_ks.get(img_key) or _ks.get("image_drive_id") or "").strip()
