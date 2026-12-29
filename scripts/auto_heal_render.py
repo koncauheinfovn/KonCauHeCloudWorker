@@ -10,6 +10,14 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone, timedelta
 
+# KCH_DETERMINISTIC_NO_RERUN: Never auto-rerun deterministic guard/schema/quota errors
+DETERMINISTIC_NO_RERUN_PATTERNS = (
+    "KARAOKE GUARD", "AUDIOSTORY GUARD", "QUEUE GUARD", "PRO GUARDRAIL",
+    "BLOCKED_BY_CODE_LOCK", "STRICT_GEMINI_AUDIO_REQUIRED", "quotaExceeded",
+    "CIRCUIT BREAKER", "SyntaxError", "NameError", "IndentationError",
+)
+
+
 REPO = os.environ.get("GITHUB_REPOSITORY", "koncauheinfovn/KonCauHeCloudWorker").strip()
 GH_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()

@@ -160,7 +160,7 @@ jobs:
               _pt = _res.get("nextPageToken")
               if not _pt:
                   break
-          files = [f for f in _all_files if not f["name"].startswith(("DONE_", "RUNNING_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "HOLD_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
+          files = [f for f in _all_files if not f["name"].startswith(("DONE_", "RUNNING_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "HOLD_", "CANCELLED_", "REPLACED_", "SUPERSEDED_", "OLD_")) and f["name"].startswith(("RENDER_NOW_", "KARAOKE_")) and f["name"].endswith(".json")]
           print(f"[AUTO-QUEUE-SCAN] total_raw={len(_all_files)} active_pending={len(files)}")
 
           import re as _re
