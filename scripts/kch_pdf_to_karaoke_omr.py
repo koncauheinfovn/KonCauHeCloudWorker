@@ -813,32 +813,53 @@ def arrange_pro_stems(
 
 
 def render_and_master_stems(sf_path: str, stem_paths: dict, master_m4a: Path, total_duration_sec: float, use_gong: bool) -> None:
+    """Dual-Engine V2026 Modern Karaoke Live Band (FluidSynth SF2) + Hybrid SFZ Tay Nguyen Masterer."""
     wav_rhy = stem_paths["rhythm"].with_suffix(".wav")
     wav_har = stem_paths["harmony"].with_suffix(".wav")
     wav_led = stem_paths["lead"].with_suffix(".wav")
-    for mid_f, wav_f, gain in ((stem_paths["rhythm"], wav_rhy, "0.75"), (stem_paths["harmony"], wav_har, "0.68"), (stem_paths["lead"], wav_led, "0.65")):
+    for mid_f, wav_f, gain in ((stem_paths["rhythm"], wav_rhy, "0.78"), (stem_paths["harmony"], wav_har, "0.66"), (stem_paths["lead"], wav_led, "0.60")):
         run_cmd(["fluidsynth", "-ni", "-R", "1", "-C", "1", "-g", gain, "-F", str(wav_f), "-r", "48000", sf_path, str(mid_f)])
+
+    wav_sfz = stem_paths["lead"].parent / "stem_taynguyen_sfz.wav"
+    has_sfz = False
+    try:
+        from scripts.karaoke_pro.sfz_hybrid_engine import render_sfz_taynguyen_stem
+        res_sfz = render_sfz_taynguyen_stem(stem_paths["lead"], stem_paths["harmony"], total_duration_sec, wav_sfz)
+        has_sfz = res_sfz is not None and wav_sfz.exists() and wav_sfz.stat().st_size > 1024
+    except Exception as sfz_err:
+        print(f"[SFZ-HYBRID] Fallback to V2026 FluidSynth only: {sfz_err}")
 
     fade_dur = 3.2
     fade_expr = f",afade=t=out:st={max(1.0, total_duration_sec - fade_dur):.2f}:d={fade_dur:.2f}:curve=exp" if total_duration_sec > fade_dur + 2.0 else ""
 
+    inputs = ["-i", str(wav_rhy), "-i", str(wav_har), "-i", str(wav_led)]
+    chains = [
+        "[0:a]highpass=f=32,bass=g=2.8:f=70,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,volume=0.96[rhy]",
+        "[1:a]highpass=f=110,equalizer=f=320:t=q:w=1.2:g=-3.0,equalizer=f=2200:t=q:w=1.2:g=-2.0,treble=g=1.5:f=7500,aecho=0.8:0.85:45|90:0.18|0.12,volume=0.80[har]",
+        f"[2:a]highpass=f=240,aecho=0.8:0.88:60|120:0.22|0.14,volume={'0.28' if has_sfz else '0.76'}[led]",
+    ]
+    mix_labels = "[rhy][har][led]"
+
+    if has_sfz:
+        idx_sfz = len(inputs) // 2
+        inputs += ["-i", str(wav_sfz)]
+        chains.append(
+            f"[{idx_sfz}:a]highpass=f=160,equalizer=f=2400:t=q:w=1.2:g=2.2,aecho=0.8:0.86:55|110:0.20|0.12,volume=0.96[sfz]"
+        )
+        mix_labels += "[sfz]"
+
     if use_gong and stem_paths.get("gong") is not None:
-        fc = (
-            "[0:a]highpass=f=32,bass=g=2.5:f=75,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,volume=0.95[rhy];"
-            "[1:a]highpass=f=105,equalizer=f=320:t=q:w=1.2:g=-2.8,treble=g=1.8:f=7500,aecho=0.8:0.85:45|90:0.18|0.12,volume=0.88[har];"
-            "[2:a]highpass=f=220,aecho=0.8:0.88:60|120:0.25|0.16,volume=0.72[led];"
-            "[3:a]highpass=f=50,aecho=0.8:0.90:85|170:0.30|0.18,volume=0.52[gng];"
-            f"[rhy][har][led][gng]amix=inputs=4:duration=longest:dropout_transition=3:normalize=0,acompressor=threshold=-14dB:ratio=2.2:attack=18:release=200,loudnorm=I=-14:TP=-1.0:LRA=9{fade_expr}[out]"
-        )
-        inputs = ["-i", str(wav_rhy), "-i", str(wav_har), "-i", str(wav_led), "-i", str(stem_paths["gong"])]
-    else:
-        fc = (
-            "[0:a]highpass=f=32,bass=g=2.2:f=75,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,volume=0.94[rhy];"
-            "[1:a]highpass=f=105,equalizer=f=320:t=q:w=1.2:g=-2.5,treble=g=1.8:f=7500,aecho=0.8:0.85:45|90:0.20|0.14,volume=0.92[har];"
-            "[2:a]highpass=f=220,aecho=0.8:0.88:65|130:0.26|0.16,volume=0.76[led];"
-            f"[rhy][har][led]amix=inputs=3:duration=longest:dropout_transition=3:normalize=0,apad=pad_dur=3.5,acompressor=threshold=-14dB:ratio=2.2:attack=18:release=200,loudnorm=I=-14:TP=-1.0:LRA=9{fade_expr}[out]"
-        )
-        inputs = ["-i", str(wav_rhy), "-i", str(wav_har), "-i", str(wav_led)]
+        idx_gng = len(inputs) // 2
+        inputs += ["-i", str(stem_paths["gong"])]
+        chains.append(f"[{idx_gng}:a]highpass=f=50,aecho=0.8:0.90:85|170:0.30|0.18,volume=0.52[gng]")
+        mix_labels += "[gng]"
+
+    n_in = len(inputs) // 2
+    chains.append(
+        f"{mix_labels}amix=inputs={n_in}:duration=longest:dropout_transition=3:normalize=0,apad=pad_dur=3.5,"
+        f"acompressor=threshold=-14dB:ratio=2.2:attack=18:release=200,loudnorm=I=-16:TP=-1.0:LRA=9{fade_expr}[out]"
+    )
+    fc = ";".join(chains)
 
     cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", fc, "-map", "[out]"]
     if total_duration_sec > 0:
