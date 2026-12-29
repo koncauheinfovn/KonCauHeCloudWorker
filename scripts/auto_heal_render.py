@@ -274,7 +274,7 @@ def discover_gemini_models() -> list[str]:
         for m in data.get("models") or []:
             methods = m.get("supportedGenerationMethods") or []
             nm = str(m.get("name") or "").replace("models/", "")
-            if "generateContent" in methods and nm.startswith("gemini-") and "embedding" not in nm and "image" not in nm:
+            if "generateContent" in methods and nm.startswith("gemini-") and "embedding" not in nm and "image" not in nm and "preview" not in nm and "exp" not in nm:
                 avail.append(nm)
         # Rank: prefer flash 2.5+/3+ first, then pro 2.5+/3+
         def _rank(name: str) -> tuple[int, str]:
@@ -317,7 +317,7 @@ def request_gemini_patch(wf_name: str, log_text: str, rel_file: str, err_line: i
             url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 txt = data["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(txt)

@@ -248,7 +248,8 @@ def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
         candidates.append((prio, f["id"], name, data))
 
     if not candidates:
-        raise RuntimeError(f"No ready RENDER_NOW JSON found in Drive queue (target_ky={target_ky}).")
+        print(f"[IDLE] No ready RENDER_NOW JSON found in Drive queue (target_ky={target_ky}). Exiting cleanly.")
+    raise SystemExit(0)
     candidates.sort(key=lambda x: x[0])
     _, fid, name, data = candidates[0]
     print(f"[QUEUE] Selected {name} (id={fid}, status={data.get('status')})", flush=True)
