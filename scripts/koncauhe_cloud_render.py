@@ -4,14 +4,14 @@
 Rewritten from scratch to enforce strict responsibility separation:
 - Gemini prepares 100% of verified scripts, 16:9 & 9:16 images, voice/music audio, and 7-part posts on Drive.
 - GitHub Actions performs ONLY resilient Drive download -> FFmpeg Full HD 16:9 & 9:16 assembly -> Drive upload.
+- AudioStory mixes continuous gentle Central Highlands BGM + subtle Gong SFX at every scene transition.
 - Supports BOTH per-scene prebuilt WAVs AND master audio auto-slicing by start_sec/end_sec.
-- Supports AudioStory, Render Now, Yalyau, and Karaoke (with OMR ASS + pulsing logo + optional Instrumental).
+- Supports AudioStory, Render Now, Yalyau, and Karaoke (with OMR ASS + pulsing logo).
 """
 
 import argparse
 import base64
 import gzip
-import io
 import json
 import os
 import re
@@ -29,12 +29,22 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 
-# === Canonical Google Drive Folders ===
+# === Canonical Google Drive Folders & Official Brand Asset Defaults ===
 BRAND_FOLDER_ID = "1k05zcE6CNbTjCnyz7M0r46CATsxLRaIY"
 QUEUE_FOLDER_ID = "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH"
 YT_FOLDER_ID = "1OFCV9HhT0osJFJ7Ea68oZcPwC2oyF6AB"
 FB_FOLDER_ID = "1ekmPG73rJq3xhx0zjEm29v8wsZnnW2fD"
 POSTS_FOLDER_ID = "1OiogHwNNiRQA12gTnoqEq9QmEJuqOtzT"
+
+DEFAULT_BRAND_IDS = {
+    "intro_16x9": "16soMowERg-tN7K8sXY8BwqUFpUzFekmY",
+    "intro_9x16": "1HqRCgCCUUxFFHJRNfT6Qd5E-BoeM8i9-",
+    "outro_16x9": "14Du3MwWQ8VZqaBvxDTL6b26jazmA9HSn",
+    "outro_9x16": "1KbODz4vKvIME64AdM6QlDKAJA_t9eZZL",
+    "bgm": "159J9w-F9PCVXOmVg4ImS73V8PmXdYChM",
+    "gong": "13I2UvqPbKWVQecxWGbapqRWIkNUjfsoq",
+    "logo": "1Xcj1Dy5WpXFMqamROdIDCmPbONKXTZ-N",
+}
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -185,53 +195,38 @@ def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
 
 
 def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
-    """Download shared KONCAUHE Intro/Outro/Logo/Gong from Drive."""
+    """Download shared KONCAUHE Intro/Outro/Logo/BGM/Gong from Drive with canonical defaults."""
     brand_dir = work_dir / "brand"
     brand_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
 
     ba = job.get("brand_assets") if isinstance(job.get("brand_assets"), dict) else {}
+    ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
     id_map = {
-        "intro_16x9": ba.get("intro_16x9_drive_id") or ba.get("intro_16x9_id") or ba.get("shared_intro_16x9_id"),
-        "intro_9x16": ba.get("intro_9x16_drive_id") or ba.get("intro_9x16_id") or ba.get("shared_intro_9x16_id"),
-        "outro_16x9": ba.get("outro_16x9_drive_id") or ba.get("outro_16x9_id") or ba.get("shared_outro_16x9_id"),
-        "outro_9x16": ba.get("outro_9x16_drive_id") or ba.get("outro_9x16_id") or ba.get("shared_outro_9x16_id"),
-        "logo": ba.get("logo_drive_id") or ba.get("logo_id"),
-        "gong": ba.get("gong_drive_id") or ba.get("gong_id"),
+        "intro_16x9": ba.get("intro_16x9_drive_id") or ba.get("intro_16x9_id") or ba.get("shared_intro_16x9_id") or DEFAULT_BRAND_IDS["intro_16x9"],
+        "intro_9x16": ba.get("intro_9x16_drive_id") or ba.get("intro_9x16_id") or ba.get("shared_intro_9x16_id") or DEFAULT_BRAND_IDS["intro_9x16"],
+        "outro_16x9": ba.get("outro_16x9_drive_id") or ba.get("outro_16x9_id") or ba.get("shared_outro_16x9_id") or DEFAULT_BRAND_IDS["outro_16x9"],
+        "outro_9x16": ba.get("outro_9x16_drive_id") or ba.get("outro_9x16_id") or ba.get("shared_outro_9x16_id") or DEFAULT_BRAND_IDS["outro_9x16"],
+        "bgm": job.get("bgm_drive_id") or ac.get("bgm_drive_id") or ba.get("bgm_drive_id") or ba.get("bgm_id") or DEFAULT_BRAND_IDS["bgm"],
+        "gong": job.get("gong_drive_id") or ac.get("gong_drive_id") or ba.get("gong_drive_id") or ba.get("gong_id") or DEFAULT_BRAND_IDS["gong"],
+        "logo": ba.get("logo_drive_id") or ba.get("logo_id") or DEFAULT_BRAND_IDS["logo"],
     }
     ext_map = {
         "intro_16x9": "intro_16x9.mp4",
         "intro_9x16": "intro_9x16.mp4",
         "outro_16x9": "outro_16x9.mp4",
         "outro_9x16": "outro_9x16.mp4",
+        "bgm": "bgm.m4a",
+        "gong": "gong.m4a",
         "logo": "logo.png",
-        "gong": "gong.wav",
     }
-
-    # Fill any missing brand IDs from canonical 00_Brand_Assets folder
-    if not all(id_map.values()):
-        res = drive.files().list(
-            q=f"'{BRAND_FOLDER_ID}' in parents and trashed = false",
-            fields="files(id,name)", pageSize=50,
-        ).execute().get("files", [])
-        by_name = {f["name"]: f["id"] for f in res}
-        defaults = {
-            "intro_16x9": by_name.get("SHARED_INTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4"),
-            "intro_9x16": by_name.get("SHARED_INTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4"),
-            "outro_16x9": by_name.get("SHARED_OUTRO_KONCAUHE_16x9_MASTER_OFFICIAL.mp4"),
-            "outro_9x16": by_name.get("SHARED_OUTRO_KONCAUHE_9x16_MASTER_OFFICIAL.mp4"),
-            "logo": by_name.get("logo.png") or by_name.get("KONCAUHE_LOGO.png"),
-            "gong": by_name.get("gong_3s.wav") or by_name.get("GONG_3S.wav"),
-        }
-        for k, v in defaults.items():
-            if not id_map.get(k) and v:
-                id_map[k] = v
 
     for k, fid in id_map.items():
         if fid:
             dest = brand_dir / ext_map[k]
             if drive_download(drive, fid, dest):
                 out[k] = dest
+    print(f"[BRAND ASSETS] Loaded: {sorted(out.keys())}", flush=True)
     return out
 
 
@@ -305,16 +300,36 @@ def wrap_shared_intro_outro(body_mp4: Path, out_mp4: Path, intro_p: Path | None,
     ], "concat_wrap")
 
 
-def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, brand: dict[str, Path], tmp_dir: Path, use_shared_io: bool) -> None:
-    """Assemble Full HD 16:9 or 9:16 AudioStory with gentle Ken Burns, logo overlay, and 48kHz audio."""
+def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, brand: dict[str, Path], tmp_dir: Path, use_shared_io: bool, bgm_vol: float = 0.12) -> None:
+    """Assemble Full HD 16:9 or 9:16 AudioStory with gentle Ken Burns, logo, subtle Gong SFX, and continuous BGM."""
     logo = brand.get("logo")
+    bgm = brand.get("bgm")
+    gong = brand.get("gong")
     seg_mp4s = []
+
     for idx, it in enumerate(items, 1):
         img: Path = it["image"]
         aud: Path = it["audio"]
         dur = max(2.0, probe_duration(aud))
         frames = max(60, int(round(dur * 30)))
         seg_p = tmp_dir / f"as_{w}x{h}_seg_{idx:02d}.mp4"
+
+        # Add subtle Gong transition SFX at the start of scenes 2..N
+        seg_aud = aud
+        if idx > 1 and gong and gong.exists():
+            seg_aud_sfx = tmp_dir / f"as_{w}x{h}_aud_{idx:02d}.wav"
+            run_ffmpeg([
+                "ffmpeg", "-y", "-i", str(aud), "-i", str(gong),
+                "-filter_complex",
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=450|450[v];"
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.22,afade=t=out:st=1.8:d=1.2[g];"
+                "[v][g]amix=inputs=2:duration=first:normalize=0[aout]",
+                "-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(seg_aud_sfx),
+            ], f"gong_sfx_{idx}")
+            seg_aud = seg_aud_sfx
+            dur = max(2.0, probe_duration(seg_aud))
+            frames = max(60, int(round(dur * 30)))
+
         zoom_expr = "min(zoom+0.00018,1.06)" if (idx % 2 == 1) else "max(1.06-0.00018*on,1.00)"
         vf_base = (
             f"scale={int(w*1.12)}:{int(h*1.12)}:force_original_aspect_ratio=increase,"
@@ -332,7 +347,7 @@ def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, bra
             )
             cmd = [
                 "ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", str(img),
-                "-i", str(aud), "-loop", "1", "-t", f"{dur:.2f}", "-i", str(logo),
+                "-i", str(seg_aud), "-loop", "1", "-t", f"{dur:.2f}", "-i", str(logo),
                 "-filter_complex", fc, "-map", "[vout]", "-map", "1:a",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
@@ -341,7 +356,7 @@ def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, bra
         else:
             cmd = [
                 "ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", str(img),
-                "-i", str(aud), "-vf", vf_base, "-map", "0:v", "-map", "1:a",
+                "-i", str(seg_aud), "-vf", vf_base, "-map", "0:v", "-map", "1:a",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
                 "-shortest", str(seg_p),
@@ -349,10 +364,31 @@ def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, bra
         run_ffmpeg(cmd, f"as_seg_{w}x{h}_{idx:02d}")
         seg_mp4s.append(seg_p)
 
-    body_mp4 = tmp_dir / f"as_body_{w}x{h}.mp4"
+    body_dry = tmp_dir / f"as_body_dry_{w}x{h}.mp4"
     lst = tmp_dir / f"as_list_{w}x{h}.txt"
     lst.write_text("\n".join(f"file '{p.as_posix()}'" for p in seg_mp4s) + "\n", encoding="utf-8")
-    run_ffmpeg(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(body_mp4)], "as_concat")
+    run_ffmpeg(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(body_dry)], "as_concat")
+
+    # Mix continuous gentle Central Highlands BGM seamlessly across the entire AudioStory body
+    body_mp4 = body_dry
+    if bgm and bgm.exists():
+        body_dur = max(3.0, probe_duration(body_dry))
+        body_bgm = tmp_dir / f"as_body_bgm_{w}x{h}.mp4"
+        fade_out_st = max(1.0, body_dur - 2.5)
+        run_ffmpeg([
+            "ffmpeg", "-y", "-i", str(body_dry),
+            "-stream_loop", "-1", "-t", f"{body_dur:.2f}", "-i", str(bgm),
+            "-filter_complex",
+            f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo[voice];"
+            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={bgm_vol:.3f},"
+            f"afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_st:.2f}:d=2.5[music];"
+            f"[voice][music]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]",
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
+            "-movflags", "+faststart", str(body_bgm),
+        ], f"as_mix_bgm_{w}x{h}")
+        body_mp4 = body_bgm
+        print(f"[BGM MIX OK] Continuous Central Highlands BGM mixed at volume={bgm_vol:.2f} ({body_dur:.1f}s)", flush=True)
 
     intro_p = brand.get("intro_16x9" if w >= h else "intro_9x16") if use_shared_io else None
     outro_p = brand.get("outro_16x9" if w >= h else "outro_9x16") if use_shared_io else None
@@ -368,7 +404,6 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     scene_dir = work_dir / "scenes"
     scene_dir.mkdir(parents=True, exist_ok=True)
 
-    # Optional master audio (fallback if a scene has no per-scene audio ID)
     master_audio_id = str(
         job.get("audio_file_id") or job.get("master_audio_file_id") or job.get("audio_drive_id")
         or (job.get("audio_config") or {}).get("master_audio_drive_id") or ""
@@ -383,7 +418,6 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     for idx, sc in enumerate(scenes, 1):
         if not isinstance(sc, dict):
             continue
-        # 1. Resolve per-scene audio OR slice from master audio
         wav_path = scene_dir / f"scene_{idx:02d}.wav"
         per_scene_aid = str(
             sc.get("prebuilt_audio_file_id") or sc.get("audio_file_id") or sc.get("audio_drive_id")
@@ -412,7 +446,6 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
         if not got_audio:
             raise RuntimeError(f"[STRICT_GEMINI_AUDIO_REQUIRED] Scene {idx} has neither per-scene audio nor sliceable master audio.")
 
-        # 2. Resolve 16:9 & 9:16 prebuilt Drive images (ZERO AI fallback)
         if aspect in ("both", "16:9"):
             fid16 = str(sc.get("image_16x9_drive_id") or sc.get("image_16x9_id") or sc.get("image_drive_id") or "").strip()
             p16 = scene_dir / f"scene_{idx:02d}_16x9.png"
@@ -434,13 +467,15 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
         raise RuntimeError(f"[PRO GUARDRAIL] Only {ok_9}/{total} real 9:16 images downloaded — aborting!")
 
     use_io = bool(job.get("use_shared_intro_outro", True)) and not (job.get("skip_shared_intro") and job.get("skip_shared_outro"))
+    ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
+    bgm_vol = float(ac.get("bgm_volume") or 0.12)
     mp4_16 = (work_dir / f"{base_name}_16x9.mp4") if aspect in ("both", "16:9") else None
     mp4_9 = (work_dir / f"{base_name}_9x16.mp4") if aspect in ("both", "9:16") else None
 
     if mp4_16:
-        build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io)
+        build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io, bgm_vol=bgm_vol)
     if mp4_9:
-        build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io)
+        build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io, bgm_vol=bgm_vol)
     return mp4_16, mp4_9
 
 
