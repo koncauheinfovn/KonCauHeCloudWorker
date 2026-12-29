@@ -175,22 +175,21 @@ def recall_facebook_exact(label, video_id, token):
 
 
 def main():
-    yt_id = (os.getenv("YOUTUBE_ID") or "").strip()
-    fb_kch_id = (os.getenv("FB_KCH_ID") or "").strip()
-    fb_dd_id = (os.getenv("FB_DD_ID") or "").strip()
+    import re
+    split_ids = lambda raw: list(dict.fromkeys(x.strip() for x in re.split(r"[\s,;]+", raw or "") if x.strip()))
+    yt_ids = split_ids(os.getenv("YOUTUBE_ID"))
+    fb_kch_ids = split_ids(os.getenv("FB_KCH_ID"))
+    fb_dd_ids = split_ids(os.getenv("FB_DD_ID"))
     reason = (os.getenv("RECALL_REASON") or "EXACT_ID_RECALL").strip()
-    print(f"STRICT_EXACT_ID_ONLY=true | REASON={reason}")
-
-    if yt_id:
-        recall_youtube(yt_id)
-
+    print(f"STRICT_EXACT_ID_ONLY=true | REASON={reason} | YT={len(yt_ids)} FB_KCH={len(fb_kch_ids)} FB_DD={len(fb_dd_ids)}")
+    for yid in yt_ids:
+        recall_youtube(yid)
     tok_kch = (os.getenv("FB_PAGE_ACCESS_TOKEN") or os.getenv("FB_ACCESS_TOKEN") or "").strip()
     tok_dd = (os.getenv("FB_PAGE_2_ACCESS_TOKEN") or os.getenv("FB_PAGE_ACCESS_TOKEN_2") or "").strip()
-
-    if fb_kch_id:
-        recall_facebook_exact("Kon Cau He", fb_kch_id, tok_kch)
-    if fb_dd_id:
-        recall_facebook_exact("DA DONG", fb_dd_id, tok_dd)
+    for kid in fb_kch_ids:
+        recall_facebook_exact("Kon Cau He", kid, tok_kch)
+    for did in fb_dd_ids:
+        recall_facebook_exact("DA DONG", did, tok_dd)
 
 
 if __name__ == "__main__":
