@@ -360,7 +360,11 @@ def tier3_and_4_heal_run(run_id, wf_id_or_file, wf_name, conclusion):
 
     full_lines = open(rel_path, encoding="utf-8").read().splitlines()
     window = "\n".join(f"{i+1:4d}: {full_lines[i]}" for i in range(max(0, err_line - 65), min(len(full_lines), err_line + 65)))
-    fix = call_gemini_fix(wf_name, log_text, rel_path, err_line, window)
+    try:
+        fix = call_gemini_fix(wf_name, log_text, rel_path, err_line, window)
+    except Exception as api_exc:
+        print(f'[WATCHDOG WARN] Gemini auto-fix skipped cleanly: {api_exc}', flush=True)
+        return {'action': 'alert_api_error', 'detail': str(api_exc)[:200]}
     if not fix.get("can_fix"):
         result.update({"action": "no_patch", "detail": str(fix.get("root_cause") or "Khong du dieu kien tu va")})
         return result
