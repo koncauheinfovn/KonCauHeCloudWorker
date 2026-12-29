@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""KONCAUHE Clean Cloud Render Engine v2 (Pure FFmpeg-Only — Zero OCR, Zero AI Fallback).
+"""KONCAUHE Clean Cloud Render Engine v3 (FFmpeg-Only — Continuous Ken Burns, Xfade, Gong SFX & Auto-Ducking BGM).
 
 Strict responsibility separation:
 - Gemini prepares 100% of verified scripts, 16:9 & 9:16 images, voice/music audio, ASS lyrics, and posts on Drive.
 - GitHub Actions performs ONLY resilient Drive download -> FFmpeg Full HD 16:9 & 9:16 assembly -> Drive upload.
-- AudioStory mixes continuous gentle Central Highlands BGM + subtle Gong SFX at every scene transition.
-- Supports per-scene prebuilt WAVs AND master audio auto-slicing (explicit start_sec/end_sec or proportional text-length split).
-- Supports AudioStory, Render Now, Yalyau, and Karaoke (inline or Drive ASS + pulsing circular logo + companion Instrumental 16:9).
+- Continuous Ken Burns motion across 100% of every scene duration + smooth xfade dissolve transitions (AudioStory & Karaoke).
+- AudioStory mixes continuous low-passed Central Highlands BGM with voice-driven auto-ducking (sidechaincompress)
+  and audible Gong SFX at every scene transition and pre-outro closing beat.
+- Supports per-scene prebuilt WAVs AND master audio auto-slicing (explicit start_sec/end_sec or proportional text split).
+- Supports AudioStory, Render Now, Yalyau, and Karaoke (inline or Drive ASS + pulsing circular logo + Instrumental 16:9).
 """
 
 import argparse
@@ -21,6 +23,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -53,11 +56,70 @@ if str(ROOT_DIR) not in sys.path:
 RETRY_EXCS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, ssl.SSLError, OSError)
 
 
+@dataclass(frozen=True)
+class MotionConfig:
+    fps: int = 30
+    zoom_min: float = 1.00
+    zoom_max: float = 1.08
+    overscan: float = 1.15
+    xfade_sec: float = 1.2
+    xfade_transition: str = "dissolve"
+    enable_ken_burns: bool = True
+
+    @classmethod
+    def from_job(cls, vc: dict) -> "MotionConfig":
+        if not isinstance(vc, dict):
+            return cls()
+        return cls(
+            fps=max(24, min(60, int(vc.get("fps") or 30))),
+            zoom_min=float(vc.get("ken_burns_zoom_min") or 1.00),
+            zoom_max=float(vc.get("ken_burns_zoom_max") or 1.08),
+            overscan=float(vc.get("ken_burns_overscan") or 1.15),
+            xfade_sec=max(0.4, min(2.5, float(vc.get("crossfade_sec") or vc.get("xfade_sec") or 1.2))),
+            xfade_transition=str(vc.get("transition_style") or "dissolve").strip() or "dissolve",
+            enable_ken_burns=bool(vc.get("ken_burns", True)),
+        )
+
+
+@dataclass(frozen=True)
+class AudioMixConfig:
+    sample_rate: int = 48000
+    channels: int = 2
+    bgm_volume: float = 0.14
+    bgm_lowpass_hz: int = 3200
+    gong_volume: float = 0.45
+    gong_fade_out_sec: float = 1.1
+    enable_ducking: bool = True
+    enable_closing_gong: bool = True
+
+    @classmethod
+    def from_job(cls, ac: dict) -> "AudioMixConfig":
+        if not isinstance(ac, dict):
+            return cls()
+        return cls(
+            sample_rate=int(ac.get("sample_rate_hz") or 48000),
+            channels=int(ac.get("channels") or 2),
+            bgm_volume=max(0.04, min(0.35, float(ac.get("bgm_volume") or 0.14))),
+            bgm_lowpass_hz=int(ac.get("bgm_lowpass_hz") or 3200),
+            gong_volume=max(0.15, min(0.85, float(ac.get("gong_volume") or 0.45))),
+            gong_fade_out_sec=float(ac.get("gong_fade_out_sec") or 1.1),
+            enable_ducking=bool(ac.get("bgm_auto_ducking", True)),
+            enable_closing_gong=bool(ac.get("enable_closing_gong", True)),
+        )
+
+
 def _ascii_slug(text: str, max_len: int = 72) -> str:
     norm = unicodedata.normalize("NFKD", str(text or "")).replace("đ", "d").replace("Đ", "D")
     clean = "".join(ch for ch in norm if not unicodedata.combining(ch))
     clean = re.sub(r"[^A-Za-z0-9]+", "_", clean).strip("_")
     return (clean[:max_len].strip("_") or "KONCAUHE_VIDEO")
+
+
+def sanitize_display_title(title: str) -> str:
+    """Remove accidental duplicate episode prefixes like 'Kỳ 31: Kỳ 31:'."""
+    t = str(title or "").strip()
+    t = re.sub(r"^(Kỳ\s+\d+\s*[:|\-]\s*)\1+", r"\1", t, flags=re.IGNORECASE)
+    return t
 
 
 def _load_drive_token() -> dict:
@@ -118,120 +180,97 @@ def drive_upload(drive, local_path: Path, parent_id: str, mime_type: str) -> str
             req = drive.files().create(body=meta, media_body=media, fields="id")
             resp = None
             while resp is None:
-                status, resp = req.next_chunk(num_retries=5)
-                if status is not None:
-                    print(f"[DriveUpload] {local_path.name}: {int(status.progress() * 100)}%", flush=True)
-            fid = resp.get("id", "")
-            print(f"[DriveUpload] Uploaded {local_path.name} -> {fid}", flush=True)
-            return fid
+                _, resp = req.next_chunk()
+            fid = str(resp.get("id") or "")
+            if fid:
+                print(f"[DriveUpload OK] {local_path.name} -> {fid}", flush=True)
+                return fid
         except RETRY_EXCS as exc:
-            print(f"[DriveUpload] Socket/SSL error {attempt}/6 for {local_path.name}: {exc}", flush=True)
-            if attempt >= 6:
-                raise
-            time.sleep(min(60, 5 * attempt))
-    raise RuntimeError(f"Drive upload failed after retries: {local_path.name}")
+            print(f"[DriveUpload] Network retry {attempt}/6 for {local_path.name}: {exc}", flush=True)
+            time.sleep(min(30, 4 * attempt))
+        except Exception as exc:
+            print(f"[DriveUpload] Retry {attempt}/6 for {local_path.name}: {exc}", flush=True)
+            time.sleep(min(30, 4 * attempt))
+    raise RuntimeError(f"Failed to upload {local_path.name} after 6 attempts.")
 
 
 def probe_duration(media_path: Path) -> float:
     try:
-        out = subprocess.check_output(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(media_path)],
-            text=True,
-        ).strip()
-        return float(out or "0")
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(media_path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        return max(0.0, float((res.stdout or "0").strip()))
     except Exception:
         return 0.0
 
 
 def run_ffmpeg(cmd: list[str], label: str = "ffmpeg") -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        tail = (proc.stderr or "")[-1200:]
-        raise RuntimeError(f"[{label}] FFmpeg failed (code={proc.returncode}):\n{tail}")
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        tail = "\n".join((res.stderr or "").splitlines()[-25:])
+        raise RuntimeError(f"[{label}] FFmpeg failed (rc={res.returncode}):\n{tail}")
 
 
 def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
-    """Load exact Gemini-prepared JSON job from Drive with zero fallback to Ky 01."""
-    explicit_id = (os.environ.get("TARGET_JSON_DRIVE_ID") or os.environ.get("QUEUE_FILE_ID") or "").strip()
-    explicit_name = (os.environ.get("TARGET_JSON_NAME") or os.environ.get("QUEUE_FILE_NAME") or "").strip()
-
-    if explicit_id:
-        raw = drive.files().get_media(fileId=explicit_id).execute().decode("utf-8", errors="ignore")
-        meta = drive.files().get(fileId=explicit_id, fields="id,name").execute()
-        return explicit_id, str(meta.get("name") or explicit_name or f"JOB_{explicit_id}.json"), json.loads(raw)
-
-    if explicit_name:
-        q = f"'{QUEUE_FOLDER_ID}' in parents and name contains '{explicit_name}' and trashed = false"
-        res = drive.files().list(q=q, fields="files(id,name)", pageSize=10).execute().get("files", [])
-        if res:
-            fid, fname = res[0]["id"], res[0]["name"]
-            raw = drive.files().get_media(fileId=fid).execute().decode("utf-8", errors="ignore")
-            return fid, fname, json.loads(raw)
-
-    q = (
-        f"'{QUEUE_FOLDER_ID}' in parents and "
-        "(name contains 'RENDER_NOW_' or name contains 'KARAOKE_') and "
-        "name contains '.json' and trashed = false"
+    """Locate and parse the matching RENDER_NOW JSON from Google Drive queue."""
+    q = f"'{QUEUE_FOLDER_ID}' in parents and trashed=false and name contains '.json'"
+    files = drive.files().list(
+        q=q, orderBy="modifiedTime desc", pageSize=60, fields="files(id,name,modifiedTime)"
+    ).execute().get("files", [])
+    skip_tokens = (
+        "PUBLISHED_HISTORY", "VIDEO_LEDGER", "LIVE_PIPELINE", "ACTIVE_BOOK",
+        "ARCHIVE", "RECALL", "ERROR", "DIAG", "COMPLETED",
     )
-    files = drive.files().list(q=q, fields="files(id,name,modifiedTime)", orderBy="modifiedTime desc", pageSize=50).execute().get("files", [])
-    skip_prefixes = ("DONE_", "RECALLED_", "ARCHIVE_", "ARCHIVED_", "BLOCKED_", "HOLD_", "CANCELLED_", "REPLACED_", "SUPERSEDED_", "OLD_")
-    ready_statuses = ("READY_FOR_GITHUB_RENDER_NOW", "READY_FOR_RENDER")
+    candidates: list[tuple[int, str, str, dict]] = []
     for f in files:
-        nm = f["name"]
-        if nm.startswith(skip_prefixes):
+        name = str(f.get("name") or "")
+        uname = name.upper()
+        if any(tok in uname for tok in skip_tokens):
+            continue
+        if not ("RENDER_NOW" in uname or "SCHEDULE" in uname or "AUDIOSTORY" in uname or "KARAOKE" in uname):
             continue
         try:
-            raw = drive.files().get_media(fileId=f["id"]).execute().decode("utf-8", errors="ignore")
-            data = json.loads(raw)
+            raw = drive.files().get_media(fileId=f["id"]).execute()
+            data = json.loads(raw.decode("utf-8"))
         except Exception:
             continue
+        if not isinstance(data, dict):
+            continue
+        status = str(data.get("status") or "").upper()
+        if status in ("COMPLETED", "DONE", "PUBLISHED", "ARCHIVED", "FAILED_PERMANENT", "SUPERSEDED"):
+            continue
         ep = data.get("episode") if isinstance(data.get("episode"), dict) else {}
-        ep_num = int(ep.get("number") or data.get("episode_number") or data.get("ky") or 0)
-        if target_ky > 0 and ep_num == target_ky:
-            return f["id"], nm, data
-        if target_ky <= 0 and str(data.get("status") or "") in ready_statuses:
-            return f["id"], nm, data
+        ky = int(ep.get("number") or data.get("episode_number") or data.get("ky") or 0)
+        if target_ky > 0 and ky != target_ky:
+            continue
+        prio = 0 if status == "READY_FOR_GITHUB_RENDER_NOW" else 1
+        candidates.append((prio, f["id"], name, data))
 
-    raise RuntimeError(f"[QUEUE GUARD] No valid Gemini JSON job found on Drive (target_ky={target_ky}).")
+    if not candidates:
+        raise RuntimeError(f"No ready RENDER_NOW JSON found in Drive queue (target_ky={target_ky}).")
+    candidates.sort(key=lambda x: x[0])
+    _, fid, name, data = candidates[0]
+    print(f"[QUEUE] Selected {name} (id={fid}, status={data.get('status')})", flush=True)
+    return fid, name, data
 
 
 def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
-    """Download shared KONCAUHE Intro/Outro/Logo/BGM/Gong from Drive with canonical defaults."""
+    """Download official shared intro/outro, logo, BGM, and 3s gong SFX from Drive."""
+    ba = job.get("brand_assets") if isinstance(job.get("brand_assets"), dict) else {}
+    ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
     brand_dir = work_dir / "brand"
     brand_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
 
-    ba = job.get("brand_assets") if isinstance(job.get("brand_assets"), dict) else {}
-    bal = job.get("brand_assets_lock") if isinstance(job.get("brand_assets_lock"), dict) else {}
-    ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
-
     id_map = {
-        "intro_16x9": (
-            ba.get("intro_16x9_drive_id") or ba.get("intro_16x9_id") or ba.get("intro_16x9_file_id")
-            or ba.get("shared_intro_16x9") or ba.get("shared_intro_16x9_id") or DEFAULT_BRAND_IDS["intro_16x9"]
-        ),
-        "intro_9x16": (
-            ba.get("intro_9x16_drive_id") or ba.get("intro_9x16_id") or ba.get("intro_9x16_file_id")
-            or ba.get("shared_intro_9x16") or ba.get("shared_intro_9x16_id") or DEFAULT_BRAND_IDS["intro_9x16"]
-        ),
-        "outro_16x9": (
-            ba.get("outro_16x9_drive_id") or ba.get("outro_16x9_id") or ba.get("outro_16x9_file_id")
-            or ba.get("shared_outro_16x9") or ba.get("shared_outro_16x9_id") or DEFAULT_BRAND_IDS["outro_16x9"]
-        ),
-        "outro_9x16": (
-            ba.get("outro_9x16_drive_id") or ba.get("outro_9x16_id") or ba.get("outro_9x16_file_id")
-            or ba.get("shared_outro_9x16") or ba.get("shared_outro_9x16_id") or DEFAULT_BRAND_IDS["outro_9x16"]
-        ),
-        "bgm": job.get("bgm_drive_id") or ac.get("bgm_drive_id") or ba.get("bgm_drive_id") or ba.get("bgm_id") or DEFAULT_BRAND_IDS["bgm"],
-        "gong": (
-            job.get("gong_drive_id") or ac.get("gong_drive_id") or ba.get("gong_drive_id")
-            or ba.get("gong_3s_file_id") or ba.get("gong_id") or DEFAULT_BRAND_IDS["gong"]
-        ),
-        "logo": (
-            ba.get("logo_drive_id") or ba.get("logo_id") or ba.get("logo_file_id") or ba.get("logo_png")
-            or bal.get("logo_png") or bal.get("logo_drive_id") or DEFAULT_BRAND_IDS["logo"]
-        ),
+        "intro_16x9": str(ba.get("shared_intro_16x9") or DEFAULT_BRAND_IDS["intro_16x9"]),
+        "intro_9x16": str(ba.get("shared_intro_9x16") or DEFAULT_BRAND_IDS["intro_9x16"]),
+        "outro_16x9": str(ba.get("shared_outro_16x9") or DEFAULT_BRAND_IDS["outro_16x9"]),
+        "outro_9x16": str(ba.get("shared_outro_9x16") or DEFAULT_BRAND_IDS["outro_9x16"]),
+        "bgm": str(ac.get("bgm_drive_id") or ac.get("bgm_file_id") or ba.get("bgm_file_id") or DEFAULT_BRAND_IDS["bgm"]),
+        "gong": str(ac.get("gong_3s_file_id") or ba.get("gong_3s_file_id") or DEFAULT_BRAND_IDS["gong"]),
+        "logo": str(ba.get("logo_png") or ba.get("logo_file_id") or DEFAULT_BRAND_IDS["logo"]),
     }
     ext_map = {
         "intro_16x9": "intro_16x9.mp4",
@@ -242,7 +281,6 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
         "gong": "gong.m4a",
         "logo": "logo.png",
     }
-
     for k, fid in id_map.items():
         if fid:
             dest = brand_dir / ext_map[k]
@@ -253,16 +291,19 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
 
 
 def extract_dual_posts(job: dict, fallback_title: str) -> tuple[str, str]:
-    """Extract prebuilt YouTube & Facebook post text cleanly from any Gemini JSON format."""
+    """Extract prebuilt YouTube & Facebook post text cleanly without duplicating Title."""
     def _flatten(obj) -> str:
         if isinstance(obj, str):
             return obj.strip()
         if isinstance(obj, dict):
             parts = []
-            title = str(obj.get("title") or "").strip()
+            title = sanitize_display_title(str(obj.get("title") or "").strip())
             body = str(obj.get("description") or obj.get("post_text") or obj.get("caption") or obj.get("body") or "").strip()
             tags = obj.get("hashtags")
-            if title and title not in body:
+            # Strip accidental repeated title at line 1 of body
+            if title and body.startswith(title):
+                body = body[len(title):].lstrip(" \r\n|-:")
+            if title:
                 parts.append(title)
             if body:
                 parts.append(body)
@@ -279,7 +320,7 @@ def extract_dual_posts(job: dict, fallback_title: str) -> tuple[str, str]:
     yt = _flatten(job.get("youtube_post")) or _flatten(sp.get("youtube_16x9")) or _flatten(sp.get("youtube")) or _flatten(sp.get("youtube_post"))
     fb = _flatten(job.get("facebook_post")) or _flatten(sp.get("facebook_9x16")) or _flatten(sp.get("facebook")) or _flatten(sp.get("facebook_post"))
     if not yt:
-        yt = f"{fallback_title}\n\nSản xuất bởi KONCAUHE.INFO.VN."
+        yt = f"{sanitize_display_title(fallback_title)}\n\nSản xuất bởi KONCAUHE.INFO.VN."
     if not fb:
         fb = yt
     return yt, fb
@@ -303,6 +344,252 @@ def resolve_base_name(job: dict, queue_name: str, target_ky: int) -> str:
     title = str(job.get("title") or job.get("song_title_original") or job.get("episode_title") or Path(queue_name).stem)
     prefix = f"KONCAUHE_Ky{target_ky:02d}_" if target_ky > 0 else "KONCAUHE_"
     return f"{prefix}{_ascii_slug(title)}"
+
+
+# === Modular Visual Motion & Xfade Helpers ===
+
+def build_ken_burns_vf(w: int, h: int, frames: int, scene_idx: int, cfg: MotionConfig) -> str:
+    """Build continuous 100%-duration Ken Burns filter (never freezes early) with 4 alternating camera motions."""
+    frames = max(30, int(frames))
+    denom = max(1, frames - 1)
+    if not cfg.enable_ken_burns:
+        return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={cfg.fps},format=yuv420p"
+
+    ow = int(round(w * cfg.overscan))
+    oh = int(round(h * cfg.overscan))
+    zmin = cfg.zoom_min
+    zmax = cfg.zoom_max
+    zspan = max(0.02, zmax - zmin)
+    pat = scene_idx % 4
+
+    # Continuous linear progress p = on / denom across the ENTIRE scene duration
+    if pat == 0:
+        # Zoom-in + subtle pan left -> right
+        z_expr = f"{zmin:.4f}+{zspan:.4f}*on/{denom}"
+        x_expr = f"(iw-iw/zoom)*(0.35+0.30*on/{denom})"
+        y_expr = "(ih-ih/zoom)*0.50"
+    elif pat == 1:
+        # Zoom-out + subtle pan right -> left
+        z_expr = f"{zmax:.4f}-{zspan:.4f}*on/{denom}"
+        x_expr = f"(iw-iw/zoom)*(0.65-0.30*on/{denom})"
+        y_expr = "(ih-ih/zoom)*0.50"
+    elif pat == 2:
+        # Zoom-in + subtle tilt top -> bottom
+        z_expr = f"{zmin:.4f}+{zspan:.4f}*on/{denom}"
+        x_expr = "(iw-iw/zoom)*0.50"
+        y_expr = f"(ih-ih/zoom)*(0.35+0.30*on/{denom})"
+    else:
+        # Zoom-out + subtle tilt bottom -> top
+        z_expr = f"{zmax:.4f}-{zspan:.4f}*on/{denom}"
+        x_expr = "(iw-iw/zoom)*0.50"
+        y_expr = f"(ih-ih/zoom)*(0.65-0.30*on/{denom})"
+
+    return (
+        f"scale={ow}:{oh}:force_original_aspect_ratio=increase,"
+        f"crop={ow}:{oh},"
+        f"zoompan=z='{z_expr}':d={frames}:x='{x_expr}':y='{y_expr}':s={w}x{h}:fps={cfg.fps},"
+        f"format=yuv420p"
+    )
+
+
+def render_motion_scene_video(img: Path, out_mp4: Path, dur: float, w: int, h: int, scene_idx: int, cfg: MotionConfig, preset: str = "veryfast") -> None:
+    """Render a single still PNG into a continuous Ken Burns video-only MP4 with exact frame count."""
+    frames = max(cfg.fps * 2, int(round(dur * cfg.fps)))
+    vf = build_ken_burns_vf(w, h, frames, scene_idx, cfg)
+    # Single-frame input (NO -loop 1) + zoompan d=frames produces exactly `frames` frames cleanly.
+    cmd = [
+        "ffmpeg", "-y", "-i", str(img),
+        "-vf", vf,
+        "-frames:v", str(frames),
+        "-r", str(cfg.fps),
+        "-an",
+        "-c:v", "libx264", "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p",
+        str(out_mp4),
+    ]
+    run_ffmpeg(cmd, f"kb_scene_{w}x{h}_{scene_idx:02d}")
+
+
+def concat_video_segments_with_xfade(seg_mp4s: list[Path], out_mp4: Path, cfg: MotionConfig, preset: str = "veryfast") -> tuple[float, list[float]]:
+    """Chain video-only segments with smooth FFmpeg xfade transitions.
+
+    Returns (eff_xfade_sec, transition_timestamps_sec).
+    """
+    if not seg_mp4s:
+        raise ValueError("concat_video_segments_with_xfade requires at least 1 segment.")
+    if len(seg_mp4s) == 1:
+        run_ffmpeg(["ffmpeg", "-y", "-i", str(seg_mp4s[0]), "-c:v", "copy", "-an", str(out_mp4)], "xfade_single")
+        return 0.0, []
+
+    durs = [max(1.0, probe_duration(p)) for p in seg_mp4s]
+    eff_xfade = min(cfg.xfade_sec, min(durs) * 0.35)
+    eff_xfade = max(0.25, round(eff_xfade, 3))
+
+    cmd = ["ffmpeg", "-y"]
+    for p in seg_mp4s:
+        cmd.extend(["-i", str(p)])
+
+    filters = []
+    offsets: list[float] = []
+    acc_dur = durs[0]
+    prev_label = "0:v"
+    for i in range(1, len(seg_mp4s)):
+        offset = max(0.1, round(acc_dur - eff_xfade, 3))
+        offsets.append(offset)
+        out_label = "vout" if i == len(seg_mp4s) - 1 else f"vx{i}"
+        filters.append(
+            f"[{prev_label}][{i}:v]xfade=transition={cfg.xfade_transition}:duration={eff_xfade:.3f}:offset={offset:.3f}[{out_label}]"
+        )
+        prev_label = out_label
+        acc_dur = offset + durs[i]
+
+    cmd.extend([
+        "-filter_complex", ";".join(filters),
+        "-map", "[vout]",
+        "-an",
+        "-c:v", "libx264", "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart", str(out_mp4),
+    ])
+    run_ffmpeg(cmd, "xfade_chain")
+    return eff_xfade, offsets
+
+
+# === Modular Audio Transition SFX & Auto-Ducking BGM Helper ===
+
+def mix_audiostory_master_audio(
+    seg_wavs: list[Path],
+    transition_offsets: list[float],
+    gong_path: Path | None,
+    bgm_path: Path | None,
+    out_wav: Path,
+    eff_xfade: float,
+    cfg: AudioMixConfig,
+) -> float:
+    """Assemble full AudioStory master audio with acrossfade voice, Gong SFX on every transition, and auto-ducked BGM."""
+    if not seg_wavs:
+        raise ValueError("mix_audiostory_master_audio requires at least 1 audio segment.")
+
+    tmp_dir = out_wav.parent
+    voice_master = tmp_dir / "as_voice_master.wav"
+
+    # 1. Chain voice segments with matching acrossfade (keeps voice 100% synced to xfade video timeline)
+    if len(seg_wavs) == 1:
+        run_ffmpeg([
+            "ffmpeg", "-y", "-i", str(seg_wavs[0]),
+            "-ar", str(cfg.sample_rate), "-ac", str(cfg.channels), "-c:a", "pcm_s16le", str(voice_master),
+        ], "voice_single")
+    else:
+        vcmd = ["ffmpeg", "-y"]
+        for w_p in seg_wavs:
+            vcmd.extend(["-i", str(w_p)])
+        vfilters = []
+        prev = "0:a"
+        for i in range(1, len(seg_wavs)):
+            out_lbl = "vout" if i == len(seg_wavs) - 1 else f"ax{i}"
+            vfilters.append(f"[{prev}][{i}:a]acrossfade=d={eff_xfade:.3f}:c1=tri:c2=tri[{out_lbl}]")
+            prev = out_lbl
+        vcmd.extend([
+            "-filter_complex", ";".join(vfilters),
+            "-map", "[vout]", "-ar", str(cfg.sample_rate), "-ac", str(cfg.channels), "-c:a", "pcm_s16le", str(voice_master),
+        ])
+        run_ffmpeg(vcmd, "voice_acrossfade")
+
+    total_dur = max(2.0, probe_duration(voice_master))
+    has_gong = bool(gong_path and gong_path.exists() and gong_path.stat().st_size > 500)
+    has_bgm = bool(bgm_path and bgm_path.exists() and bgm_path.stat().st_size > 500)
+
+    if not has_gong and not has_bgm:
+        run_ffmpeg(["ffmpeg", "-y", "-i", str(voice_master), "-c:a", "copy", str(out_wav)], "audio_copy_dry")
+        return total_dur
+
+    # 2. Compute all Gong SFX cue points (every scene transition + closing beat before Shared Outro)
+    gong_cues: list[float] = []
+    if has_gong:
+        for off in transition_offsets:
+            gong_cues.append(max(0.15, round(off - 0.30, 3)))
+        if cfg.enable_closing_gong and total_dur > 4.0:
+            closing_t = round(max(1.0, total_dur - 2.60), 3)
+            if not gong_cues or abs(closing_t - gong_cues[-1]) > 2.5:
+                gong_cues.append(closing_t)
+
+    # 3. Build unified filter_complex: Voice + Auto-Ducked BGM + Gong SFX Bus -> Soft Limiter
+    cmd = ["ffmpeg", "-y", "-i", str(voice_master)]
+    next_idx = 1
+    bgm_idx = -1
+    gong_idx = -1
+    if has_bgm:
+        cmd.extend(["-stream_loop", "-1", "-t", f"{total_dur:.3f}", "-i", str(bgm_path)])
+        bgm_idx = next_idx
+        next_idx += 1
+    if has_gong and gong_cues:
+        cmd.extend(["-i", str(gong_path)])
+        gong_idx = next_idx
+        next_idx += 1
+
+    fc_parts: list[str] = [
+        f"[0:a]aformat=sample_rates={cfg.sample_rate}:channel_layouts=stereo,asplit=2[v_main][v_sc]"
+    ]
+    mix_inputs = ["[v_main]"]
+
+    if bgm_idx >= 0:
+        fade_out_st = max(0.5, total_dur - 2.5)
+        fc_parts.append(
+            f"[{bgm_idx}:a]aformat=sample_rates={cfg.sample_rate}:channel_layouts=stereo,"
+            f"lowpass=f={cfg.bgm_lowpass_hz},volume={cfg.bgm_volume:.3f},"
+            f"afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_st:.3f}:d=2.5[bgm_raw]"
+        )
+        if cfg.enable_ducking:
+            # Sidechain ducking: voice gently pushes BGM down ~5dB during speech, blooms during pauses
+            fc_parts.append(
+                "[bgm_raw][v_sc]sidechaincompress=threshold=0.03:ratio=4:attack=120:release=650:makeup=1[bgm_duck]"
+            )
+            mix_inputs.append("[bgm_duck]")
+        else:
+            mix_inputs.append("[bgm_raw]")
+    else:
+        fc_parts.append("[v_sc]anullsink")
+
+    if gong_idx >= 0 and gong_cues:
+        n_cues = len(gong_cues)
+        split_labels = [f"gs{i}" for i in range(n_cues)]
+        fc_parts.append(
+            f"[{gong_idx}:a]aformat=sample_rates={cfg.sample_rate}:channel_layouts=stereo,"
+            f"volume={cfg.gong_volume:.3f},afade=t=in:st=0:d=0.06,"
+            f"afade=t=out:st=1.8:d={cfg.gong_fade_out_sec:.2f},"
+            f"asplit={n_cues}" + "".join(f"[{lbl}]" for lbl in split_labels)
+        )
+        delayed_labels = []
+        for i, cue_sec in enumerate(gong_cues):
+            ms = max(0, int(round(cue_sec * 1000)))
+            dlbl = f"gd{i}"
+            fc_parts.append(f"[{split_labels[i]}]adelay={ms}|{ms}[{dlbl}]")
+            delayed_labels.append(f"[{dlbl}]")
+        if n_cues == 1:
+            mix_inputs.append(delayed_labels[0])
+        else:
+            fc_parts.append(
+                "".join(delayed_labels) + f"amix=inputs={n_cues}:duration=longest:normalize=0[gong_bus]"
+            )
+            mix_inputs.append("[gong_bus]")
+
+    fc_parts.append(
+        "".join(mix_inputs)
+        + f"amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2:normalize=0,"
+        + "alimiter=limit=0.84:attack=5:release=50[aout]"
+    )
+
+    cmd.extend([
+        "-filter_complex", ";".join(fc_parts),
+        "-map", "[aout]",
+        "-ar", str(cfg.sample_rate), "-ac", str(cfg.channels), "-c:a", "pcm_s16le",
+        str(out_wav),
+    ])
+    run_ffmpeg(cmd, "as_mix_sfx_bgm")
+    print(
+        f"[AUDIO MIX OK] dur={total_dur:.1f}s | gong_cues={len(gong_cues)} ({gong_cues}) | "
+        f"bgm={'ducked' if (has_bgm and cfg.enable_ducking) else has_bgm} vol={cfg.bgm_volume:.2f}",
+        flush=True,
+    )
+    return total_dur
 
 
 def wrap_shared_intro_outro(body_mp4: Path, out_mp4: Path, intro_p: Path | None, outro_p: Path | None, w: int, h: int, tmp_dir: Path) -> None:
@@ -329,93 +616,66 @@ def wrap_shared_intro_outro(body_mp4: Path, out_mp4: Path, intro_p: Path | None,
     ], "concat_wrap")
 
 
-def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, brand: dict[str, Path], tmp_dir: Path, use_shared_io: bool, bgm_vol: float = 0.12) -> None:
-    """Assemble Full HD 16:9 or 9:16 AudioStory with gentle Ken Burns, logo, subtle Gong SFX, and continuous BGM."""
+def build_audiostory_video(
+    items: list[dict],
+    out_mp4: Path,
+    w: int,
+    h: int,
+    brand: dict[str, Path],
+    tmp_dir: Path,
+    use_shared_io: bool,
+    motion_cfg: MotionConfig | None = None,
+    audio_cfg: AudioMixConfig | None = None,
+) -> None:
+    """Assemble Full HD 16:9 or 9:16 AudioStory with continuous Ken Burns, xfade dissolve, Gong SFX, and auto-ducked BGM."""
+    m_cfg = motion_cfg or MotionConfig()
+    a_cfg = audio_cfg or AudioMixConfig()
     logo = brand.get("logo")
     bgm = brand.get("bgm")
     gong = brand.get("gong")
-    seg_mp4s = []
+
+    seg_mp4s: list[Path] = []
+    seg_wavs: list[Path] = []
 
     for idx, it in enumerate(items, 1):
         img: Path = it["image"]
         aud: Path = it["audio"]
         dur = max(2.0, probe_duration(aud))
-        frames = max(60, int(round(dur * 30)))
-        seg_p = tmp_dir / f"as_{w}x{h}_seg_{idx:02d}.mp4"
-
-        seg_aud = aud
-        if idx > 1 and gong and gong.exists():
-            seg_aud_sfx = tmp_dir / f"as_{w}x{h}_aud_{idx:02d}.wav"
-            run_ffmpeg([
-                "ffmpeg", "-y", "-i", str(aud), "-i", str(gong),
-                "-filter_complex",
-                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=450|450[v];"
-                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.22,afade=t=out:st=1.8:d=1.2[g];"
-                "[v][g]amix=inputs=2:duration=first:normalize=0[aout]",
-                "-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(seg_aud_sfx),
-            ], f"gong_sfx_{idx}")
-            seg_aud = seg_aud_sfx
-            dur = max(2.0, probe_duration(seg_aud))
-            frames = max(60, int(round(dur * 30)))
-
-        zoom_expr = "min(zoom+0.00018,1.06)" if (idx % 2 == 1) else "max(1.06-0.00018*on,1.00)"
-        vf_base = (
-            f"scale={int(w*1.12)}:{int(h*1.12)}:force_original_aspect_ratio=increase,"
-            f"crop={int(w*1.12)}:{int(h*1.12)},"
-            f"zoompan=z='{zoom_expr}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps=30,"
-            f"fade=t=in:st=0:d=0.45,fade=t=out:st={max(0.5, dur-0.45):.2f}:d=0.45,format=yuv420p"
-        )
-        if logo and logo.exists():
-            lg_s = 148 if w >= h else 132
-            lg_rx = 72 if w >= h else 54
-            fc = (
-                f"[0:v]{vf_base}[vmain];"
-                f"[2:v]scale={lg_s}:{lg_s},format=rgba[lg];"
-                f"[vmain][lg]overlay=W-w-{lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
-            )
-            cmd = [
-                "ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", str(img),
-                "-i", str(seg_aud), "-loop", "1", "-t", f"{dur:.2f}", "-i", str(logo),
-                "-filter_complex", fc, "-map", "[vout]", "-map", "1:a",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
-                "-shortest", str(seg_p),
-            ]
-        else:
-            cmd = [
-                "ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", str(img),
-                "-i", str(seg_aud), "-vf", vf_base, "-map", "0:v", "-map", "1:a",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
-                "-shortest", str(seg_p),
-            ]
-        run_ffmpeg(cmd, f"as_seg_{w}x{h}_{idx:02d}")
+        seg_p = tmp_dir / f"as_{w}x{h}_vseg_{idx:02d}.mp4"
+        render_motion_scene_video(img, seg_p, dur, w, h, scene_idx=idx - 1, cfg=m_cfg, preset="veryfast")
         seg_mp4s.append(seg_p)
+        seg_wavs.append(aud)
 
-    body_dry = tmp_dir / f"as_body_dry_{w}x{h}.mp4"
-    lst = tmp_dir / f"as_list_{w}x{h}.txt"
-    lst.write_text("\n".join(f"file '{p.as_posix()}'" for p in seg_mp4s) + "\n", encoding="utf-8")
-    run_ffmpeg(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(body_dry)], "as_concat")
+    body_video = tmp_dir / f"as_body_vid_{w}x{h}.mp4"
+    eff_xfade, transition_offsets = concat_video_segments_with_xfade(seg_mp4s, body_video, m_cfg, preset="veryfast")
 
-    body_mp4 = body_dry
-    if bgm and bgm.exists():
-        body_dur = max(3.0, probe_duration(body_dry))
-        body_bgm = tmp_dir / f"as_body_bgm_{w}x{h}.mp4"
-        fade_out_st = max(1.0, body_dur - 2.5)
+    master_wav = tmp_dir / f"as_master_aud_{w}x{h}.wav"
+    mix_audiostory_master_audio(seg_wavs, transition_offsets, gong, bgm, master_wav, eff_xfade, a_cfg)
+
+    body_mp4 = tmp_dir / f"as_body_final_{w}x{h}.mp4"
+    if logo and logo.exists():
+        lg_s = 148 if w >= h else 132
+        lg_rx = 72 if w >= h else 54
+        fc = (
+            f"[2:v]scale={lg_s}:{lg_s},format=rgba[lg];"
+            f"[0:v][lg]overlay=W-w-{lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
+        )
         run_ffmpeg([
-            "ffmpeg", "-y", "-i", str(body_dry),
-            "-stream_loop", "-1", "-t", f"{body_dur:.2f}", "-i", str(bgm),
-            "-filter_complex",
-            f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo[voice];"
-            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={bgm_vol:.3f},"
-            f"afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_st:.2f}:d=2.5[music];"
-            f"[voice][music]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]",
-            "-map", "0:v", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
-            "-movflags", "+faststart", str(body_bgm),
-        ], f"as_mix_bgm_{w}x{h}")
-        body_mp4 = body_bgm
-        print(f"[BGM MIX OK] Continuous Central Highlands BGM mixed at volume={bgm_vol:.2f} ({body_dur:.1f}s)", flush=True)
+            "ffmpeg", "-y", "-i", str(body_video), "-i", str(master_wav),
+            "-framerate", str(m_cfg.fps), "-loop", "1", "-i", str(logo),
+            "-filter_complex", fc, "-map", "[vout]", "-map", "1:a",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", str(a_cfg.sample_rate), "-ac", str(a_cfg.channels), "-b:a", "384k",
+            "-shortest", "-movflags", "+faststart", str(body_mp4),
+        ], f"as_mux_logo_{w}x{h}")
+    else:
+        run_ffmpeg([
+            "ffmpeg", "-y", "-i", str(body_video), "-i", str(master_wav),
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "copy",
+            "-c:a", "aac", "-ar", str(a_cfg.sample_rate), "-ac", str(a_cfg.channels), "-b:a", "384k",
+            "-shortest", "-movflags", "+faststart", str(body_mp4),
+        ], f"as_mux_{w}x{h}")
 
     intro_p = brand.get("intro_16x9" if w >= h else "intro_9x16") if use_shared_io else None
     outro_p = brand.get("outro_16x9" if w >= h else "outro_9x16") if use_shared_io else None
@@ -426,6 +686,9 @@ def build_audiostory_video(items: list[dict], out_mp4: Path, w: int, h: int, bra
 def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict[str, Path], work_dir: Path) -> tuple[Path | None, Path | None]:
     vc = job.get("video_config") if isinstance(job.get("video_config"), dict) else {}
     ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
+    m_cfg = MotionConfig.from_job(vc)
+    a_cfg = AudioMixConfig.from_job(ac)
+
     scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
     fallback_16 = vc.get("scene_images_16x9") if isinstance(vc.get("scene_images_16x9"), list) else []
     fallback_9 = vc.get("scene_images_9x16") if isinstance(vc.get("scene_images_9x16"), list) else []
@@ -446,7 +709,6 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     ).strip()
     master_audio_path: Path | None = None
 
-    # Precompute proportional fallback slices if scenes omit start_sec/end_sec
     weights = [max(20, len(str(s.get("text") or s.get("narration") or ""))) for s in scenes]
     total_w = sum(weights) or len(scenes)
     master_dur = float(job.get("duration_seconds") or 0.0)
@@ -520,21 +782,21 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
         raise RuntimeError(f"[PRO GUARDRAIL] Only {ok_9}/{total} real 9:16 images downloaded — aborting!")
 
     use_io = bool(job.get("use_shared_intro_outro", True)) and not (job.get("skip_shared_intro") and job.get("skip_shared_outro"))
-    bgm_vol = float(ac.get("bgm_volume") or 0.12)
     mp4_16 = (work_dir / f"{base_name}_16x9.mp4") if aspect in ("both", "16:9") else None
     mp4_9 = (work_dir / f"{base_name}_9x16.mp4") if aspect in ("both", "9:16") else None
 
     if mp4_16:
-        build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io, bgm_vol=bgm_vol)
+        build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg)
     if mp4_9:
-        build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io, bgm_vol=bgm_vol)
+        build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg)
     return mp4_16, mp4_9
 
 
 def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[str, Path], work_dir: Path) -> tuple[Path | None, Path | None, Path | None]:
-    """Assemble Karaoke Full HD 16:9 & 9:16 (+ optional Instrumental 16:9) with OMR ASS + pulsing circular logo."""
+    """Assemble Karaoke Full HD 16:9 & 9:16 (+ optional Instrumental 16:9) with continuous Ken Burns, xfade, OMR ASS & pulsing circular logo."""
     ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
     vc = job.get("video_config") if isinstance(job.get("video_config"), dict) else {}
+    m_cfg = MotionConfig.from_job(vc)
     if not ac.get("omr_musicxml_verified"):
         raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke requires omr_musicxml_verified=true from Audiveris OMR.")
 
@@ -550,13 +812,18 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
 
     scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
     logo = brand.get("logo")
+    # Karaoke strictly skips SHARED_INTRO / SHARED_OUTRO by default
     use_io = bool(job.get("use_shared_intro_outro", False)) and not (job.get("skip_shared_intro") and job.get("skip_shared_outro"))
     coda_fade = float(vc.get("smooth_coda_fade_out_sec") or 3.0)
 
     def _build_k(w: int, h: int, img_keys: tuple[str, ...], ass_key: str, ass_drive_keys: tuple[str, ...], aud_src: Path, out_mp4: Path, burn_ass: bool = True) -> None:
-        segs = []
+        segs: list[Path] = []
         a_dur_total = max(10.0, probe_duration(aud_src))
-        default_seg_dur = a_dur_total / max(1, len(scenes))
+        n_scenes = max(1, len(scenes))
+        # Compensate each segment duration slightly for xfade overlap so visual timeline covers 100% of audio
+        xfade_pad = m_cfg.xfade_sec if n_scenes > 1 else 0.0
+        default_seg_dur = (a_dur_total + xfade_pad * (n_scenes - 1)) / n_scenes
+
         for idx, sc in enumerate(scenes, 1):
             fid = next((str(sc.get(k) or "").strip() for k in img_keys if str(sc.get(k) or "").strip()), "")
             ip = k_dir / f"k_{w}x{h}_{idx:02d}.png"
@@ -564,20 +831,16 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
                 continue
             st = sc.get("start_sec")
             en = sc.get("end_sec")
-            dur = (float(en) - float(st)) if (st is not None and en is not None and float(en) > float(st) + 1.0) else default_seg_dur
+            raw_dur = (float(en) - float(st)) if (st is not None and en is not None and float(en) > float(st) + 1.0) else default_seg_dur
+            seg_dur = max(3.0, raw_dur + (xfade_pad if idx < n_scenes else 0.0))
             sp = k_dir / f"k_{w}x{h}_{idx:02d}_{out_mp4.stem[:12]}.mp4"
-            run_ffmpeg([
-                "ffmpeg", "-y", "-loop", "1", "-t", f"{max(2.0, dur):.2f}", "-i", str(ip),
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", "yuv420p", str(sp),
-            ], f"k_seg_{idx}")
+            render_motion_scene_video(ip, sp, seg_dur, w, h, scene_idx=idx - 1, cfg=m_cfg, preset="ultrafast")
             segs.append(sp)
+
         if not segs:
             raise RuntimeError(f"[KARAOKE GUARD] 0 images downloaded for {w}x{h}.")
-        cl = k_dir / f"klist_{w}x{h}_{out_mp4.stem[:12]}.txt"
-        cl.write_text("\n".join(f"file '{p.as_posix()}'" for p in segs) + "\n", encoding="utf-8")
         raw_v = k_dir / f"kraw_{w}x{h}_{out_mp4.stem[:12]}.mp4"
-        run_ffmpeg(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(cl), "-c", "copy", str(raw_v)], "k_concat")
+        concat_video_segments_with_xfade(segs, raw_v, m_cfg, preset="ultrafast")
 
         ass_p = k_dir / f"karaoke_{w}x{h}.ass"
         has_ass = False
@@ -610,7 +873,7 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
                 + f"[1:a]{af_fade}[aout]"
             )
             run_ffmpeg([
-                "ffmpeg", "-y", "-i", str(raw_v), "-i", str(aud_src), "-framerate", "30", "-loop", "1", "-i", str(logo),
+                "ffmpeg", "-y", "-i", str(raw_v), "-i", str(aud_src), "-framerate", str(m_cfg.fps), "-loop", "1", "-i", str(logo),
                 "-filter_complex", fc, "-map", "[vout]", "-map", "[aout]",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
@@ -647,7 +910,6 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
             audio_p, mp4_9, burn_ass=True,
         )
 
-    # Companion YouTube Instrumental 16:9 (no ASS lyrics) if provided by Gemini
     mp4_inst: Path | None = None
     inst_id = str(ac.get("independent_instrumental_drive_id") or ac.get("instrumental_drive_id") or "").strip()
     if inst_id and aspect in ("both", "16:9"):
@@ -664,7 +926,7 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="KONCAUHE Clean FFmpeg-Only Cloud Render Engine v2")
+    parser = argparse.ArgumentParser(description="KONCAUHE Clean FFmpeg-Only Cloud Render Engine v3")
     parser.add_argument("--book-id", default="", help="Optional book ID")
     parser.add_argument("--ky", type=int, default=0, help="Target Ky number (0 = auto from queue)")
     parser.add_argument("--aspect", default="both", choices=("both", "16:9", "9:16"))
@@ -676,10 +938,10 @@ def main() -> None:
     target_ky = int(ep.get("number") or job.get("episode_number") or job.get("ky") or args.ky or 0)
     mode_str = str(job.get("mode") or job.get("content_type") or q_name).upper()
     is_karaoke = "KARAOKE" in mode_str
-    title = str(job.get("title") or job.get("song_title_original") or ep.get("full_title") or ep.get("chapter_title") or q_name)
+    title = sanitize_display_title(str(job.get("title") or job.get("song_title_original") or ep.get("full_title") or ep.get("chapter_title") or q_name))
     base_name = resolve_base_name(job, q_name, target_ky)
 
-    print(f"[KCH-CLEAN-ENGINE-V2] Job={q_name} | mode={'KARAOKE' if is_karaoke else 'AUDIOSTORY'} | ky={target_ky} | base={base_name}", flush=True)
+    print(f"[KCH-CLEAN-ENGINE-V3] Job={q_name} | mode={'KARAOKE' if is_karaoke else 'AUDIOSTORY'} | ky={target_ky} | base={base_name}", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="kch_render_") as tmp:
         work_dir = Path(tmp)
@@ -703,10 +965,17 @@ def main() -> None:
 
         if mp4_inst and mp4_inst.exists():
             ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
-            inst_title = str(ac.get("instrumental_title") or f"Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời — {title}")
+            inst_title = sanitize_display_title(str(ac.get("instrumental_title") or f"{title} | Nhạc Không Lời"))
             inst_post = work_dir / f"{base_name}_INSTRUMENTAL_16x9.txt"
             inst_post.write_text(
-                f"{inst_title}\n\nGiai điệu hòa tấu nhạc cụ Tây Nguyên êm dịu, không lời, thích hợp nghe tĩnh tâm và thưởng thức âm hưởng đại ngàn.\nSản xuất bởi KONCAUHE.INFO.VN.\n\n#NhacKhongLoi #HoaTauTayNguyen #NhacCuTayNguyen #KonCauHe",
+                f"{inst_title}\n\n"
+                "Giai điệu hòa tấu nhạc cụ truyền thống Tây Nguyên êm dịu, không lời, thích hợp nghe tĩnh tâm và thưởng thức âm hưởng đại ngàn.\n\n"
+                "🌐 Các kênh chính thức của KONCAUHE:\n"
+                "• Website: https://koncauhe.info.vn\n"
+                "• YouTube chính & YouTube Giữa Đại Ngàn: @koncauhechannel\n"
+                "• Fanpage Facebook: Kon Cau He & DÀ DỜNG\n\n"
+                "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm — Xin Đấng Emmanuel luôn ở cùng quý khán thính giả.\n\n"
+                "#NhacKhongLoi #HoaTauTayNguyen #NhacCuTayNguyen #KONCAUHE #CentralHighlandsMusic #InstrumentalMusic",
                 encoding="utf-8",
             )
             drive_upload(drive, mp4_inst, YT_FOLDER_ID, "video/mp4")
