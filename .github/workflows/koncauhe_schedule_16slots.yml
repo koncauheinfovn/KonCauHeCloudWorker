@@ -1,10 +1,12 @@
 name: 3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)
 on:
   schedule:
-    # 2 khung gio AudioStory (Asia/Ho_Chi_Minh -> UTC): 06:00, 19:00
-    - cron: "0 12,23 * * *"
-    # 2 khung gio Karaoke (Asia/Ho_Chi_Minh -> UTC): 11:30, 21:30
-    - cron: "30 4,14 * * *"
+    # 2 khung gio AudioStory (Asia/Ho_Chi_Minh -> UTC): 06:30, 19:00
+    - cron: "30 23 * * *"
+    - cron: "0 12 * * *"
+    # 2 khung gio Karaoke (Asia/Ho_Chi_Minh -> UTC): 11:45, 21:30
+    - cron: "45 4 * * *"
+    - cron: "30 14 * * *"
   workflow_dispatch:
     inputs:
       ky:
@@ -87,8 +89,8 @@ jobs:
               return None
 
           now_vn = datetime.datetime.utcnow() + datetime.timedelta(hours=7)
-          # Xen kẽ 1-1 từ 18:00: giờ chẵn (00:00, 03:00, ..., 18:00, 21:00) -> AUDIOSTORY; khung :30 (19:30, 22:30, 01:30...) -> KARAOKE_THANH_CA
-          slot_mode = "KARAOKE_THANH_CA" if now_vn.minute >= 30 else "AUDIOSTORY"
+          # 4 khung gio/ngay (SSOT V6): 06:30, 19:00 VN -> AUDIOSTORY; 11:45, 21:30 VN -> KARAOKE_THANH_CA
+          slot_mode = "KARAOKE_THANH_CA" if now_vn.hour in (11, 21) else "AUDIOSTORY"
           target_mode = in_mode if in_mode in ("AUDIOSTORY", "KARAOKE_THANH_CA") else slot_mode
           print(f"[SCHED-16] now_vn={now_vn.strftime('%Y-%m-%d %H:%M')} | slot_mode={slot_mode} | target_mode={target_mode}")
 
