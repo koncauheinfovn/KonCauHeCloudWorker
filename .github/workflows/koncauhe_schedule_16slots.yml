@@ -1,10 +1,10 @@
 name: 3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)
 on:
   schedule:
-    # 8 khung gio chan GMT+7 (Audio Story): 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00
-    - cron: "0 2,5,8,11,14,17,20,23 * * *"
-    # 8 khung gio le GMT+7 (Karaoke Thanh Ca): 01:30, 04:30, 07:30, 10:30, 13:30, 16:30, 19:30, 22:30
-    - cron: "30 0,3,6,9,12,15,18,21 * * *"
+    # 2 khung gio AudioStory (Asia/Ho_Chi_Minh -> UTC): 06:00, 19:00
+    - cron: "0 12,23 * * *"
+    # 2 khung gio Karaoke (Asia/Ho_Chi_Minh -> UTC): 11:30, 21:30
+    - cron: "30 4,14 * * *"
   workflow_dispatch:
     inputs:
       ky:
