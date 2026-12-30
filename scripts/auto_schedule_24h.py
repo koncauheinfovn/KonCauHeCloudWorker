@@ -24,22 +24,14 @@ SYNC_PY = ROOT / "scripts" / "sync_schedule_sheets_github.py"
 SHEET_ID = "1vO-Y7GUyNph0QgjILYoZDigaBiM1XwCwqZKXfvyHskc"
 TAB_NAME = "Hàng Đợi Xuất Bản"
 
-# 16 khung giờ chia đều 24h (90 phút/slot)
-SLOTS_24H = [
-    "00:00", "01:30", "03:00", "04:30",
-    "06:00", "07:30", "09:00", "10:30",
-    "12:00", "13:30", "15:00", "16:30",
-    "18:00", "19:30", "21:00", "22:30",
-]
-DEFAULT_KARAOKE_HOURS = [
-    "01:30", "04:30", "07:30", "10:30",
-    "13:30", "16:30", "19:30", "22:30",
-]
+# 4 khung giờ/24h (SSOT V6)
+SLOTS_24H = ["06:30", "11:45", "19:00", "21:30"]
+DEFAULT_KARAOKE_HOURS = ["11:45", "21:30"]
 
 
 def compute_signature(b_state: dict, k_state: dict, today_str: str) -> str:
     payload = {
-        "mode": "16slots_90m",
+        "mode": "4slots_daily",
         "today": today_str,
         "book": b_state.get("active_book_title") or b_state.get("book_title") or b_state.get("title"),
         "ep_done": b_state.get("episode") or b_state.get("current_episode") or 0,
@@ -101,7 +93,7 @@ def build_rows(b_state: dict, k_state: dict, now: datetime) -> list:
             "✅ Đã đăng",
             "✅ Đã đăng",
             "", "", "",
-            f"Slot {s_idx+1} ({SLOTS_24H[s_idx]}) • 16 khung/24h • Đã hoàn tất Audio Story Kỳ {ky_n:02d}",
+            f"Slot {s_idx+1} ({SLOTS_24H[s_idx]}) • 4 khung/24h • Đã hoàn tất Audio Story Kỳ {ky_n:02d}",
         ])
 
     # 2) Karaoke Thánh Ca đã hoàn tất trên Drive
@@ -124,7 +116,7 @@ def build_rows(b_state: dict, k_state: dict, now: datetime) -> list:
             "✅ Đã đăng",
             "✅ Đã đăng",
             "", "", "",
-            f"Slot {s_idx+1} ({SLOTS_24H[s_idx]}) • 16 khung/24h • Đã hoàn tất Karaoke Bài {bai_n:02d}",
+            f"Slot {s_idx+1} ({SLOTS_24H[s_idx]}) • 4 khung/24h • Đã hoàn tất Karaoke Bài {bai_n:02d}",
         ])
 
     # 3) Xếp xen kẽ 1-1 từ khung 16-slot kế tiếp so với giờ thực
@@ -157,7 +149,7 @@ def build_rows(b_state: dict, k_state: dict, now: datetime) -> list:
                 "Karaoke nhạc nền không lời • Phụ đề K'Ho chuẩn khomain",
                 prog,
                 "", "", "", "", "", "",
-                f"Slot {s_num} ({s_time}) • 16 khung/24h • Tự động Karaoke",
+                f"Slot {s_num} ({s_time}) • 4 khung/24h • Tự động Karaoke",
             ])
         else:
             ky_n = next_ky
@@ -176,7 +168,7 @@ def build_rows(b_state: dict, k_state: dict, now: datetime) -> list:
                 "Gemini: Chuẩn hóa phát âm K'Ho [khomain]",
                 prog,
                 "", "", "", "", "", "",
-                f"Slot {s_num} ({s_time}) • 16 khung/24h • Tự động Audio Story",
+                f"Slot {s_num} ({s_time}) • 4 khung/24h • Tự động Audio Story",
             ])
         abs_slot += 1
 
