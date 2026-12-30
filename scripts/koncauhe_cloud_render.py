@@ -81,31 +81,26 @@ class MotionConfig:
         )
 
 
-@dataclass(frozen=True)
-class AudioMixConfig:
-    sample_rate: int = 48000
-    channels: int = 2
-    bgm_volume: float = 0.14
-    bgm_lowpass_hz: int = 3200
-    gong_volume: float = 0.45
-    gong_fade_out_sec: float = 1.1
-    enable_ducking: bool = True
-    enable_closing_gong: bool = True
+try:
+    from scripts.audiostory_audio_engine import (
+        AudioStoryBroadcastConfig,
+        compute_synced_scene_durations,
+        master_audiostory_audio,
+        prepare_intact_voice_track,
+        validate_audio_quality,
+        wrap_audiostory_single_pass,
+    )
+except ImportError:
+    from audiostory_audio_engine import (
+        AudioStoryBroadcastConfig,
+        compute_synced_scene_durations,
+        master_audiostory_audio,
+        prepare_intact_voice_track,
+        validate_audio_quality,
+        wrap_audiostory_single_pass,
+    )
 
-    @classmethod
-    def from_job(cls, ac: dict) -> "AudioMixConfig":
-        if not isinstance(ac, dict):
-            return cls()
-        return cls(
-            sample_rate=int(ac.get("sample_rate_hz") or 48000),
-            channels=int(ac.get("channels") or 2),
-            bgm_volume=max(0.04, min(0.35, float(ac.get("bgm_volume") or 0.14))),
-            bgm_lowpass_hz=int(ac.get("bgm_lowpass_hz") or 3200),
-            gong_volume=max(0.15, min(0.85, float(ac.get("gong_volume") or 0.45))),
-            gong_fade_out_sec=float(ac.get("gong_fade_out_sec") or 1.1),
-            enable_ducking=bool(ac.get("bgm_auto_ducking", True)),
-            enable_closing_gong=bool(ac.get("enable_closing_gong", True)),
-        )
+AudioMixConfig = AudioStoryBroadcastConfig
 
 
 def _ascii_slug(text: str, max_len: int = 72) -> str:
@@ -492,143 +487,6 @@ def concat_video_segments_with_xfade(seg_mp4s: list[Path], out_mp4: Path, cfg: M
     return eff_xfade, offsets
 
 
-# === Modular Audio Transition SFX & Auto-Ducking BGM Helper ===
-
-def mix_audiostory_master_audio(
-    seg_wavs: list[Path],
-    transition_offsets: list[float],
-    gong_path: Path | None,
-    bgm_path: Path | None,
-    out_wav: Path,
-    eff_xfade: float,
-    cfg: AudioMixConfig,
-) -> float:
-    """Assemble full AudioStory master audio with acrossfade voice, Gong SFX on every transition, and auto-ducked BGM."""
-    if not seg_wavs:
-        raise ValueError("mix_audiostory_master_audio requires at least 1 audio segment.")
-
-    tmp_dir = out_wav.parent
-    voice_master = tmp_dir / "as_voice_master.wav"
-
-    # 1. Chain voice segments with matching acrossfade (keeps voice 100% synced to xfade video timeline)
-    if len(seg_wavs) == 1:
-        run_ffmpeg([
-            "ffmpeg", "-y", "-i", str(seg_wavs[0]),
-            "-ar", str(cfg.sample_rate), "-ac", str(cfg.channels), "-c:a", "pcm_s16le", str(voice_master),
-        ], "voice_single")
-    else:
-        vcmd = ["ffmpeg", "-y"]
-        for w_p in seg_wavs:
-            vcmd.extend(["-i", str(w_p)])
-        vfilters = []
-        prev = "0:a"
-        for i in range(1, len(seg_wavs)):
-            out_lbl = "vout" if i == len(seg_wavs) - 1 else f"ax{i}"
-            vfilters.append(f"[{prev}][{i}:a]acrossfade=d={eff_xfade:.3f}:c1=tri:c2=tri[{out_lbl}]")
-            prev = out_lbl
-        vcmd.extend([
-            "-filter_complex", ";".join(vfilters),
-            "-map", "[vout]", "-ar", str(cfg.sample_rate), "-ac", str(cfg.channels), "-c:a", "pcm_s16le", str(voice_master),
-        ])
-        run_ffmpeg(vcmd, "voice_acrossfade")
-
-    total_dur = max(2.0, probe_duration(voice_master))
-    has_gong = bool(gong_path and gong_path.exists() and gong_path.stat().st_size > 500)
-    has_bgm = bool(bgm_path and bgm_path.exists() and bgm_path.stat().st_size > 500)
-
-    if not has_gong and not has_bgm:
-        run_ffmpeg(["ffmpeg", "-y", "-i", str(voice_master), "-c:a", "copy", str(out_wav)], "audio_copy_dry")
-        return total_dur
-
-    # 2. Compute all Gong SFX cue points (every scene transition + closing beat before Shared Outro)
-    gong_cues: list[float] = []
-    if has_gong:
-        for off in transition_offsets:
-            gong_cues.append(max(0.15, round(off - 0.30, 3)))
-        if cfg.enable_closing_gong and total_dur > 4.0:
-            closing_t = round(max(1.0, total_dur - 2.60), 3)
-            if not gong_cues or abs(closing_t - gong_cues[-1]) > 2.5:
-                gong_cues.append(closing_t)
-
-    # 3. Build unified filter_complex: Voice + Auto-Ducked BGM + Gong SFX Bus -> Soft Limiter
-    cmd = ["ffmpeg", "-y", "-i", str(voice_master)]
-    next_idx = 1
-    bgm_idx = -1
-    gong_idx = -1
-    if has_bgm:
-        cmd.extend(["-stream_loop", "-1", "-t", f"{total_dur:.3f}", "-i", str(bgm_path)])
-        bgm_idx = next_idx
-        next_idx += 1
-    if has_gong and gong_cues:
-        cmd.extend(["-i", str(gong_path)])
-        gong_idx = next_idx
-        next_idx += 1
-
-    fc_parts: list[str] = [
-        f"[0:a]aformat=sample_rates={cfg.sample_rate}:channel_layouts=stereo,asplit=2[v_main][v_sc]"
-    ]
-    mix_inputs = ["[v_main]"]
-
-    if bgm_idx >= 0:
-        fade_out_st = max(0.5, total_dur - 2.5)
-        fc_parts.append(
-            f"[{bgm_idx}:a]aformat=sample_rates={cfg.sample_rate}:channel_layouts=stereo,"
-            f"lowpass=f={cfg.bgm_lowpass_hz},volume={cfg.bgm_volume:.3f},"
-            f"afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_st:.3f}:d=2.5[bgm_raw]"
-        )
-        if cfg.enable_ducking:
-            # Sidechain ducking: voice gently pushes BGM down ~5dB during speech, blooms during pauses
-            fc_parts.append(
-                "[bgm_raw][v_sc]sidechaincompress=threshold=0.03:ratio=4:attack=120:release=650:makeup=1[bgm_duck]"
-            )
-            mix_inputs.append("[bgm_duck]")
-        else:
-            mix_inputs.append("[bgm_raw]")
-    else:
-        fc_parts.append("[v_sc]anullsink")
-
-    if gong_idx >= 0 and gong_cues:
-        n_cues = len(gong_cues)
-        split_labels = [f"gs{i}" for i in range(n_cues)]
-        fc_parts.append(
-            f"[{gong_idx}:a]aformat=sample_rates={cfg.sample_rate}:channel_layouts=stereo,"
-            f"volume={cfg.gong_volume:.3f},afade=t=in:st=0:d=0.06,"
-            f"afade=t=out:st=1.8:d={cfg.gong_fade_out_sec:.2f},"
-            f"asplit={n_cues}" + "".join(f"[{lbl}]" for lbl in split_labels)
-        )
-        delayed_labels = []
-        for i, cue_sec in enumerate(gong_cues):
-            ms = max(0, int(round(cue_sec * 1000)))
-            dlbl = f"gd{i}"
-            fc_parts.append(f"[{split_labels[i]}]adelay={ms}|{ms}[{dlbl}]")
-            delayed_labels.append(f"[{dlbl}]")
-        if n_cues == 1:
-            mix_inputs.append(delayed_labels[0])
-        else:
-            fc_parts.append(
-                "".join(delayed_labels) + f"amix=inputs={n_cues}:duration=longest:normalize=0[gong_bus]"
-            )
-            mix_inputs.append("[gong_bus]")
-
-    fc_parts.append(
-        "".join(mix_inputs)
-        + f"amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2:normalize=0,"
-        + "alimiter=limit=0.84:attack=5:release=50[aout]"
-    )
-
-    cmd.extend([
-        "-filter_complex", ";".join(fc_parts),
-        "-map", "[aout]",
-        "-ar", str(cfg.sample_rate), "-ac", str(cfg.channels), "-c:a", "pcm_s16le",
-        str(out_wav),
-    ])
-    run_ffmpeg(cmd, "as_mix_sfx_bgm")
-    print(
-        f"[AUDIO MIX OK] dur={total_dur:.1f}s | gong_cues={len(gong_cues)} ({gong_cues}) | "
-        f"bgm={'ducked' if (has_bgm and cfg.enable_ducking) else has_bgm} vol={cfg.bgm_volume:.2f}",
-        flush=True,
-    )
-    return total_dur
 
 
 def wrap_shared_intro_outro(body_mp4: Path, out_mp4: Path, intro_p: Path | None, outro_p: Path | None, w: int, h: int, tmp_dir: Path) -> None:
@@ -664,61 +522,39 @@ def build_audiostory_video(
     tmp_dir: Path,
     use_shared_io: bool,
     motion_cfg: MotionConfig | None = None,
-    audio_cfg: AudioMixConfig | None = None,
+    audio_cfg: AudioStoryBroadcastConfig | None = None,
+    master_audio_path: Path | None = None,
 ) -> None:
-    """Assemble Full HD 16:9 or 9:16 AudioStory with continuous Ken Burns, xfade dissolve, Gong SFX, and auto-ducked BGM."""
+    """Assemble Full HD 16:9 or 9:16 AudioStory using intact voice, broadcast mastering, and single-pass AAC."""
     m_cfg = motion_cfg or MotionConfig()
-    a_cfg = audio_cfg or AudioMixConfig()
+    a_cfg = audio_cfg or AudioStoryBroadcastConfig()
     logo = brand.get("logo")
     bgm = brand.get("bgm")
     gong = brand.get("gong")
 
-    seg_mp4s: list[Path] = []
-    seg_wavs: list[Path] = []
+    seg_wavs = [it["audio"] for it in items if it.get("audio")]
+    intact_voice_wav = tmp_dir / f"as_intact_voice_{w}x{h}.wav"
+    voice_dur, seg_durs = prepare_intact_voice_track(master_audio_path, seg_wavs, intact_voice_wav, a_cfg)
 
-    for idx, it in enumerate(items, 1):
+    raw_durs = seg_durs if seg_durs else [float(it.get("duration_sec") or 0.0) for it in items]
+    scene_durs = compute_synced_scene_durations(raw_durs, voice_dur, m_cfg.xfade_sec)
+
+    seg_mp4s: list[Path] = []
+    for idx, (it, dur) in enumerate(zip(items, scene_durs), 1):
         img: Path = it["image"]
-        aud: Path = it["audio"]
-        dur = max(2.0, probe_duration(aud))
         seg_p = tmp_dir / f"as_{w}x{h}_vseg_{idx:02d}.mp4"
         render_motion_scene_video(img, seg_p, dur, w, h, scene_idx=idx - 1, cfg=m_cfg, preset="veryfast")
         seg_mp4s.append(seg_p)
-        seg_wavs.append(aud)
 
     body_video = tmp_dir / f"as_body_vid_{w}x{h}.mp4"
-    eff_xfade, transition_offsets = concat_video_segments_with_xfade(seg_mp4s, body_video, m_cfg, preset="veryfast")
+    _, transition_offsets = concat_video_segments_with_xfade(seg_mp4s, body_video, m_cfg, preset="veryfast")
 
     master_wav = tmp_dir / f"as_master_aud_{w}x{h}.wav"
-    mix_audiostory_master_audio(seg_wavs, transition_offsets, gong, bgm, master_wav, eff_xfade, a_cfg)
-
-    body_mp4 = tmp_dir / f"as_body_final_{w}x{h}.mp4"
-    if logo and logo.exists():
-        lg_s = 148 if w >= h else 132
-        lg_rx = 72 if w >= h else 54
-        fc = (
-            f"[2:v]scale={lg_s}:{lg_s},format=rgba[lg];"
-            f"[0:v][lg]overlay=W-w-{lg_rx}:H-h-30:shortest=1:format=auto,format=yuv420p[vout]"
-        )
-        run_ffmpeg([
-            "ffmpeg", "-y", "-i", str(body_video), "-i", str(master_wav),
-            "-framerate", str(m_cfg.fps), "-loop", "1", "-i", str(logo),
-            "-filter_complex", fc, "-map", "[vout]", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-ar", str(a_cfg.sample_rate), "-ac", str(a_cfg.channels), "-b:a", "384k",
-            "-shortest", "-movflags", "+faststart", str(body_mp4),
-        ], f"as_mux_logo_{w}x{h}")
-    else:
-        run_ffmpeg([
-            "ffmpeg", "-y", "-i", str(body_video), "-i", str(master_wav),
-            "-map", "0:v", "-map", "1:a",
-            "-c:v", "copy",
-            "-c:a", "aac", "-ar", str(a_cfg.sample_rate), "-ac", str(a_cfg.channels), "-b:a", "384k",
-            "-shortest", "-movflags", "+faststart", str(body_mp4),
-        ], f"as_mux_{w}x{h}")
+    master_audiostory_audio(intact_voice_wav, transition_offsets, gong, bgm, master_wav, a_cfg)
 
     intro_p = brand.get("intro_16x9" if w >= h else "intro_9x16") if use_shared_io else None
     outro_p = brand.get("outro_16x9" if w >= h else "outro_9x16") if use_shared_io else None
-    wrap_shared_intro_outro(body_mp4, out_mp4, intro_p, outro_p, w, h, tmp_dir)
+    wrap_audiostory_single_pass(body_video, master_wav, logo, intro_p, outro_p, out_mp4, w, h, m_cfg.fps, a_cfg, tmp_dir)
     print(f"[AUDIOSTORY OK] Built {out_mp4.name} ({w}x{h}, {probe_duration(out_mp4):.1f}s)", flush=True)
 
 
@@ -726,9 +562,10 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     vc = job.get("video_config") if isinstance(job.get("video_config"), dict) else {}
     ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
     m_cfg = MotionConfig.from_job(vc)
-    a_cfg = AudioMixConfig.from_job(ac)
+    a_cfg = AudioStoryBroadcastConfig.from_job(ac)
 
     scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
+
     def _norm_img_list(val):
         if not isinstance(val, list):
             return []
@@ -768,10 +605,18 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
         or ac.get("master_audio_file_id") or ac.get("master_audio_drive_id") or ""
     ).strip()
     master_audio_path: Path | None = None
+    master_dur = float(job.get("duration_seconds") or 0.0)
+
+    if master_audio_id:
+        cand = scene_dir / "master_audio.bin"
+        if drive_download(drive, master_audio_id, cand, min_bytes=2000):
+            info = validate_audio_quality(cand, min_duration_sec=1.5)
+            master_audio_path = cand
+            if info.get("duration", 0.0) > 1.0:
+                master_dur = info["duration"]
 
     weights = [max(20, len(str(s.get("text") or s.get("narration") or ""))) for s in scenes]
     total_w = sum(weights) or len(scenes)
-    master_dur = float(job.get("duration_seconds") or 0.0)
 
     items_16: list[dict] = []
     items_9: list[dict] = []
@@ -782,42 +627,34 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     for idx, sc in enumerate(scenes, 1):
         if not isinstance(sc, dict):
             continue
-        wav_path = scene_dir / f"scene_{idx:02d}.wav"
+        wav_path: Path | None = None
+        dur_sc = 0.0
+
         per_scene_aid = str(
             sc.get("prebuilt_audio_file_id") or sc.get("audio_file_id") or sc.get("audio_drive_id")
             or sc.get("voice_audio_drive_id") or sc.get("prebuilt_audio_drive_id") or sc.get("tts_audio_drive_id") or ""
         ).strip()
-        got_audio = False
-        if per_scene_aid:
+
+        if per_scene_aid and master_audio_path is None:
             raw_aud = scene_dir / f"scene_{idx:02d}_raw.audio"
             if drive_download(drive, per_scene_aid, raw_aud, min_bytes=1000):
+                info = validate_audio_quality(raw_aud, min_duration_sec=0.5)
+                wav_path = scene_dir / f"scene_{idx:02d}.wav"
                 run_ffmpeg(["ffmpeg", "-y", "-i", str(raw_aud), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(wav_path)], f"norm_aud_{idx}")
-                got_audio = True
-        if not got_audio and master_audio_id:
-            if master_audio_path is None:
-                cand = scene_dir / "master_audio.bin"
-                if drive_download(drive, master_audio_id, cand, min_bytes=2000):
-                    master_audio_path = cand
-                    probed = probe_duration(cand)
-                    if probed > 1.0:
-                        master_dur = probed
-            if master_audio_path is not None:
-                st = float(sc.get("start_sec") if sc.get("start_sec") is not None else cursor_sec)
-                en = float(sc.get("end_sec") or 0.0)
-                if en <= st + 0.5:
-                    dur_sc = float(sc.get("duration_sec") or 0.0)
-                    if dur_sc <= 0.5 and master_dur > 1.0:
-                        dur_sc = master_dur * (weights[idx - 1] / total_w)
-                    en = st + dur_sc
+                dur_sc = max(0.5, info["duration"])
+        elif master_audio_path is not None:
+            st = float(sc.get("start_sec") if sc.get("start_sec") is not None else cursor_sec)
+            en = float(sc.get("end_sec") or 0.0)
+            if en > st + 0.5:
+                dur_sc = en - st
                 cursor_sec = en
-                if en > st + 0.5:
-                    run_ffmpeg([
-                        "ffmpeg", "-y", "-ss", f"{st:.3f}", "-to", f"{en:.3f}",
-                        "-i", str(master_audio_path), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(wav_path),
-                    ], f"slice_aud_{idx}")
-                    got_audio = True
-        if not got_audio:
-            raise RuntimeError(f"[STRICT_GEMINI_AUDIO_REQUIRED] Scene {idx} has neither per-scene audio nor sliceable master audio.")
+            else:
+                dur_sc = float(sc.get("duration_sec") or 0.0)
+                if dur_sc <= 0.5 and master_dur > 1.0:
+                    dur_sc = master_dur * (weights[idx - 1] / total_w)
+                cursor_sec = st + dur_sc
+        else:
+            raise RuntimeError(f"[STRICT_GEMINI_AUDIO_REQUIRED] Scene {idx} has neither per-scene audio nor master audio.")
 
         if aspect in ("both", "16:9"):
             fb16 = str(fallback_16[idx - 1]) if (idx - 1) < len(fallback_16) else ""
@@ -828,7 +665,7 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
             p16 = scene_dir / f"scene_{idx:02d}_16x9.png"
             if fid16 and drive_download(drive, fid16, p16, min_bytes=5000):
                 ok_16 += 1
-                items_16.append({"audio": wav_path, "image": p16})
+                items_16.append({"audio": wav_path, "image": p16, "duration_sec": dur_sc})
             else:
                 print(f"[IMG WARN] Scene {idx} 16:9 failed/empty (id={fid16!r})", flush=True)
         if aspect in ("both", "9:16"):
@@ -840,7 +677,7 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
             p9 = scene_dir / f"scene_{idx:02d}_9x16.png"
             if fid9 and drive_download(drive, fid9, p9, min_bytes=5000):
                 ok_9 += 1
-                items_9.append({"audio": wav_path, "image": p9})
+                items_9.append({"audio": wav_path, "image": p9, "duration_sec": dur_sc})
             else:
                 print(f"[IMG WARN] Scene {idx} 9:16 failed/empty (id={fid9!r})", flush=True)
 
@@ -856,9 +693,9 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     mp4_9 = (work_dir / f"{base_name}_9x16.mp4") if aspect in ("both", "9:16") else None
 
     if mp4_16:
-        build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg)
+        build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg, master_audio_path=master_audio_path)
     if mp4_9:
-        build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg)
+        build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg, master_audio_path=master_audio_path)
     return mp4_16, mp4_9
 
 
