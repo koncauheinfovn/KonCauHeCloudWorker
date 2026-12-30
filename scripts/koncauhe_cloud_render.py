@@ -841,7 +841,7 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
     ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
     vc = job.get("video_config") if isinstance(job.get("video_config"), dict) else {}
     m_cfg = MotionConfig.from_job(vc)
-    if not ac.get("omr_musicxml_verified"):
+    if not (ac.get("omr_musicxml_verified") or job.get("omr_musicxml_verified")):
         raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke requires omr_musicxml_verified=true from Audiveris OMR.")
 
     k_dir = work_dir / "karaoke"
@@ -889,12 +889,12 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
         ass_p = k_dir / f"karaoke_{w}x{h}.ass"
         has_ass = False
         if burn_ass:
-            ass_content = str(vc.get(ass_key) or "").strip()
+            ass_content = str(vc.get(ass_key) or job.get(ass_key) or "").strip()
             if "[Events]" in ass_content:
                 ass_p.write_text(ass_content, encoding="utf-8")
                 has_ass = True
             else:
-                ass_fid = next((str(ac.get(k) or "").strip() for k in ass_drive_keys if str(ac.get(k) or "").strip()), "")
+                ass_fid = next((str(ac.get(k) or job.get(k) or "").strip() for k in ass_drive_keys if str(ac.get(k) or job.get(k) or "").strip()), "")
                 if ass_fid and drive_download(drive, ass_fid, ass_p, min_bytes=50):
                     has_ass = "[Events]" in ass_p.read_text(encoding="utf-8", errors="ignore")
         ass_esc = ass_p.as_posix().replace(":", "\\:")
