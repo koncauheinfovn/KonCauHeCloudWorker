@@ -276,12 +276,33 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
     brand_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
 
+    bgm_disabled = bool(ac.get("disable_bgm") or ac.get("bgm_already_mixed") or job.get("bgm_already_mixed"))
+    explicit_bgm = str(ac.get("bgm_drive_id") or ac.get("bgm_file_id") or ba.get("bgm_file_id") or "").strip()
+    safe_bgm_id = ""
+    if explicit_bgm and not bgm_disabled:
+        if explicit_bgm == DEFAULT_BRAND_IDS["bgm"]:
+            print(f"[AUDIOSTORY BGM GUARD] Blocked legacy default hymn BGM id={explicit_bgm}", flush=True)
+        else:
+            bgm_name = ""
+            try:
+                meta = drive.files().get(fileId=explicit_bgm, fields="name").execute()
+                bgm_name = str(meta.get("name") or "")
+            except Exception:
+                bgm_name = ""
+            blocked_tokens = ("KARAOKE", "TONE_NAM", "TONE_NU", "TONE_GOC", "SONG_CA", "BINHCA", "LITURGY", "SFZ_")
+            if any(tok in bgm_name.upper() for tok in blocked_tokens):
+                print(f"[AUDIOSTORY BGM GUARD] Blocked Karaoke/legacy BGM '{bgm_name}' (id={explicit_bgm})", flush=True)
+            else:
+                safe_bgm_id = explicit_bgm
+    elif not bgm_disabled:
+        print("[AUDIOSTORY BGM GUARD] No dedicated AudioStory BGM specified; skipping legacy fallback BGM to prevent Karaoke/hymn bleed.", flush=True)
+
     id_map = {
         "intro_16x9": str(ba.get("shared_intro_16x9") or DEFAULT_BRAND_IDS["intro_16x9"]),
         "intro_9x16": str(ba.get("shared_intro_9x16") or DEFAULT_BRAND_IDS["intro_9x16"]),
         "outro_16x9": str(ba.get("shared_outro_16x9") or DEFAULT_BRAND_IDS["outro_16x9"]),
         "outro_9x16": str(ba.get("shared_outro_9x16") or DEFAULT_BRAND_IDS["outro_9x16"]),
-        "bgm": str(ac.get("bgm_drive_id") or ac.get("bgm_file_id") or ba.get("bgm_file_id") or DEFAULT_BRAND_IDS["bgm"]),
+        "bgm": safe_bgm_id,
         "gong": str(ac.get("gong_3s_file_id") or ba.get("gong_3s_file_id") or DEFAULT_BRAND_IDS["gong"]),
         "logo": str(ba.get("logo_png") or ba.get("logo_file_id") or DEFAULT_BRAND_IDS["logo"]),
     }
@@ -841,6 +862,174 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     return mp4_16, mp4_9
 
 
+def _ass_ts_to_cs(ts: str) -> int:
+    m = re.match(r"^\s*(\d+):(\d{2}):(\d{2})\.(\d{2})\s*$", str(ts or "").strip())
+    if not m:
+        return 0
+    hh, mm, ss, cs = map(int, m.groups())
+    return ((hh * 3600 + mm * 60 + ss) * 100) + cs
+
+
+def _cs_to_ass_ts(cs: int) -> str:
+    cs = max(0, int(round(cs)))
+    hh = cs // 360000
+    rem = cs % 360000
+    mm = rem // 6000
+    rem %= 6000
+    ss = rem // 100
+    cc = rem % 100
+    return f"{hh}:{mm:02d}:{ss:02d}.{cc:02d}"
+
+
+def normalize_karaoke_ass_2row(ass_text: str, w: int, h: int) -> str:
+    """Enforce balanced professional 2-row Karaoke ASS layout (strictly <=2 lines on screen, zero edge overflow)."""
+    if not ass_text or "[Events]" not in ass_text:
+        return ass_text
+    is_land = w >= h
+    cx = w // 2
+    fs_row = 58 if is_land else 48
+    fs_cd = 48 if is_land else 42
+    fs_cta = 34 if is_land else 28
+    margin_lr = 150 if is_land else 80
+    safe_w = int(w * (0.80 if is_land else 0.82))
+    y_top = 765 if is_land else 1245
+    y_bot = 865 if is_land else 1350
+    y_cd = 685 if is_land else 1155
+
+    lines = ass_text.replace("\r\n", "\n").split("\n")
+    out_info: list[str] = []
+    out_styles: list[str] = []
+    events_fmt = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+    other_events: list[str] = []
+    lyric_events: list[dict] = []
+
+    section = ""
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("[") and s.endswith("]"):
+            section = s.lower()
+            continue
+        if section == "[script info]":
+            if re.match(r"^(PlayResX|PlayResY|WrapStyle|ScaledBorderAndShadow)\s*:", s, re.I):
+                continue
+            if s:
+                out_info.append(ln)
+        elif section == "[v4+ styles]":
+            if s.startswith("Format:"):
+                continue
+            if s.startswith("Style:"):
+                parts = [p.strip() for p in s[6:].split(",")]
+                if len(parts) >= 23:
+                    sl = parts[0].lower()
+                    if "topcta" in sl or "cta" in sl:
+                        parts[2] = str(fs_cta)
+                        parts[15], parts[16], parts[17], parts[18] = "1", "4.0", "2.2", "8"
+                        parts[19], parts[20], parts[21] = "60", "60", ("34" if is_land else "42")
+                    elif "countdown" in sl:
+                        parts[2] = str(fs_cd)
+                        parts[15], parts[16], parts[17], parts[18] = "1", "4.5", "2.5", "2"
+                        parts[19], parts[20], parts[21] = str(margin_lr), str(margin_lr), "60"
+                    else:
+                        parts[2] = str(fs_row)
+                        parts[15], parts[16], parts[17], parts[18] = "1", "4.5", "2.5", "2"
+                        parts[19], parts[20], parts[21] = str(margin_lr), str(margin_lr), "60"
+                    out_styles.append("Style: " + ",".join(parts))
+                else:
+                    out_styles.append(ln)
+        elif section == "[events]":
+            if s.startswith("Format:"):
+                events_fmt = ln
+                continue
+            if not s.startswith("Dialogue:"):
+                continue
+            cols = s[9:].lstrip().split(",", 9)
+            if len(cols) < 10:
+                other_events.append(ln)
+                continue
+            layer, st, en, style, name, ml, mr, mv, eff, txt = cols
+            stl = style.strip().lower()
+            if "topcta" in stl or "cta" in stl:
+                other_events.append(ln)
+            elif "countdown" in stl:
+                clean_txt = re.sub(r"\\pos\([^)]*\)", "", txt)
+                clean_txt = re.sub(r"\\an\d+", "", clean_txt)
+                clean_txt = re.sub(r"\{\}", "", clean_txt)
+                clean_txt = f"{{\\an2\\pos({cx},{y_cd})}}" + clean_txt
+                other_events.append(f"Dialogue: {layer},{st},{en},{style},{name},{ml},{mr},{mv},{eff},{clean_txt}")
+            else:
+                st_cs = _ass_ts_to_cs(st)
+                en_cs = _ass_ts_to_cs(en)
+                if en_cs <= st_cs:
+                    en_cs = st_cs + 100
+                lyric_events.append({
+                    "layer": layer, "st": st_cs, "en": en_cs, "style": style,
+                    "name": name, "ml": ml, "mr": mr, "mv": mv, "eff": eff, "txt": txt,
+                })
+
+    lyric_events.sort(key=lambda x: (x["st"], x["en"]))
+    slot = 0
+    prev_en = -99999
+    for ev in lyric_events:
+        if prev_en >= 0 and (ev["st"] - prev_en) > 500:
+            slot = 0
+        ev["slot"] = slot
+        slot = 1 - slot
+        prev_en = max(prev_en, ev["en"])
+
+    for i, ev in enumerate(lyric_events):
+        if i + 2 < len(lyric_events):
+            cap_en = lyric_events[i + 2]["st"] - 8
+            if ev["en"] > cap_en:
+                ev["en"] = max(ev["st"] + 30, cap_en)
+        for j in range(i + 1, len(lyric_events)):
+            if lyric_events[j]["slot"] == ev["slot"]:
+                same_cap = lyric_events[j]["st"] - 8
+                if ev["en"] > same_cap:
+                    ev["en"] = max(ev["st"] + 30, same_cap)
+                break
+
+    formatted_lyrics: list[str] = []
+    for ev in lyric_events:
+        txt = re.sub(r"\\[Nn]", " ", ev["txt"])
+        txt = re.sub(r"\s{2,}", " ", txt).strip()
+        txt = re.sub(r"\\(?:pos|move)\([^)]*\)", "", txt)
+        txt = re.sub(r"\\an\d+", "", txt)
+        txt = re.sub(r"\\fscx\d+", "", txt)
+        txt = re.sub(r"\{\}", "", txt)
+        vis = re.sub(r"\{[^}]*\}", "", txt).strip()
+        est_px = len(vis) * fs_row * 0.56
+        scale_tag = ""
+        if est_px > safe_w and est_px > 0:
+            pct = max(72, min(98, int((safe_w / est_px) * 100)))
+            scale_tag = f"\\fscx{pct}"
+        y_pos = y_top if ev["slot"] == 0 else y_bot
+        prefix = f"{{\\an2\\pos({cx},{y_pos}){scale_tag}}}"
+        formatted_lyrics.append(
+            f"Dialogue: {ev['layer']},{_cs_to_ass_ts(ev['st'])},{_cs_to_ass_ts(ev['en'])},"
+            f"{ev['style']},{ev['name']},{ev['ml']},{ev['mr']},{ev['mv']},{ev['eff']},{prefix}{txt}"
+        )
+
+    header = [
+        "[Script Info]",
+        *out_info,
+        f"PlayResX: {w}",
+        f"PlayResY: {h}",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        *out_styles,
+        "",
+        "[Events]",
+        events_fmt,
+        *formatted_lyrics,
+        *other_events,
+    ]
+    print(f"[KARAOKE ASS 2-ROW] Normalized {len(formatted_lyrics)} lyric rows for {w}x{h} (strict <=2 rows, safe_w={safe_w}px)", flush=True)
+    return "\n".join(header) + "\n"
+
+
 def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[str, Path], work_dir: Path) -> tuple[Path | None, Path | None, Path | None]:
     """Assemble Karaoke Full HD 16:9 & 9:16 (+ optional Instrumental 16:9) with continuous Ken Burns, xfade, OMR ASS & pulsing circular logo."""
     ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
@@ -896,12 +1085,15 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
         if burn_ass:
             ass_content = str(vc.get(ass_key) or job.get(ass_key) or "").strip()
             if "[Events]" in ass_content:
-                ass_p.write_text(ass_content, encoding="utf-8")
+                ass_p.write_text(normalize_karaoke_ass_2row(ass_content, w, h), encoding="utf-8")
                 has_ass = True
             else:
                 ass_fid = next((str(ac.get(k) or job.get(k) or "").strip() for k in ass_drive_keys if str(ac.get(k) or job.get(k) or "").strip()), "")
                 if ass_fid and drive_download(drive, ass_fid, ass_p, min_bytes=50):
-                    has_ass = "[Events]" in ass_p.read_text(encoding="utf-8", errors="ignore")
+                    raw_ass = ass_p.read_text(encoding="utf-8", errors="ignore")
+                    if "[Events]" in raw_ass:
+                        ass_p.write_text(normalize_karaoke_ass_2row(raw_ass, w, h), encoding="utf-8")
+                        has_ass = True
         ass_esc = ass_p.as_posix().replace(":", "\\:")
 
         a_dur, v_dur = probe_duration(aud_src), probe_duration(raw_v)
