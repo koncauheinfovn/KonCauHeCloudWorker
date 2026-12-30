@@ -109,7 +109,7 @@ def fetch_channel_uploads(yt):
             vids[v["id"]] = {
                 "video_id": v["id"],
                 "title": sn.get("title", ""),
-                "description": _kch_with_ai_disclosure(sn.get("description"), ""),
+                "description": _kch_with_ai_disclosure(sn.get("description") or ""),
                 "publishedAt": sn.get("publishedAt", ""),
                 "duration": parse_iso_duration(v.get("contentDetails", {}).get("duration", "")),
                 "privacy": v.get("status", {}).get("privacyStatus", ""),
