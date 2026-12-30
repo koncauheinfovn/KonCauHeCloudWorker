@@ -1,0 +1,40 @@
+name: 0. KONCAUHE Cloud Bridge (Gemini Drive <-> GitHub Auto Ops)
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: koncauhe-cloud-bridge
+  cancel-in-progress: false
+
+jobs:
+  cloud-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Google API client
+        run: pip install -q google-api-python-client google-auth
+
+      - name: Execute Cloud Bridge & Auto Monitor
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+        run: python3 -u scripts/gemini_drive_bridge.py
