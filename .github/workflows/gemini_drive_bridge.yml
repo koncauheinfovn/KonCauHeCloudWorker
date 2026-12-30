@@ -3,6 +3,12 @@ name: 0. KONCAUHE Cloud Bridge (Gemini Drive <-> GitHub Auto Ops)
 on:
   schedule:
     - cron: "*/15 * * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/gemini_drive_bridge.yml'
+      - 'bridge_pulse.txt'
   workflow_dispatch:
 
 permissions:
