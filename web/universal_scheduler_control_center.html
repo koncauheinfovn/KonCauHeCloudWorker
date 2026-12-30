@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KONCAUHE — Universal Scheduler Control Center</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --text:#f8fafc; --muted:#94a3b8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); padding:20px; }
+    h1, h2 { margin:0 0 12px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; margin-bottom:20px; }
+    .card { background:var(--card); border-radius:12px; padding:16px; border:1px solid #334155; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+    .on { background:#14532d; color:#86efac; } .off { background:#450a0a; color:#fca5a5; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px; border-bottom:1px solid #334155; }
+    input, select, button { width:100%; padding:8px; margin:4px 0 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; color:var(--text); }
+    button { background:var(--accent); color:#0f172a; font-weight:700; cursor:pointer; border:none; }
+    .muted { color:var(--muted); font-size:13px; }
+  </style>
+</head>
+<body>
+  <h1>KONCAUHE — Universal Scheduler Control Center</h1>
+  <p class="muted">Đọc trực tiếp từ PURPOSE Registry (SSOT V6) — Tự động hiển thị mọi PURPOSE mới mà không cần sửa mã giao diện.</p>
+
+  <div class="grid">
+    <div class="card">
+      <h2>1. Danh sách PURPOSE</h2>
+      <div id="purpose-list" class="muted">Đang tải từ PURPOSE Registry...</div>
+    </div>
+
+    <div class="card">
+      <h2>2. Đăng ký PURPOSE mới</h2>
+      <form id="register-form">
+        <input id="p-id" placeholder="PURPOSE_ID (vd: PURPOSE_EDUCATIONAL)" required />
+        <input id="p-name" placeholder="Tên mục đích sản xuất" required />
+        <select id="p-adapter">
+          <option value="generic">Pipeline Tổng quát (Generic)</option>
+          <option value="karaoke">Pipeline Karaoke 5 phiên bản</option>
+          <option value="audiostory">Pipeline AudioStory OCR + khomain</option>
+        </select>
+        <input id="p-slots" placeholder="Khung giờ HH:MM cách nhau dấu phẩy (vd: 09:30,15:30)" required />
+        <input id="p-priority" type="number" value="60" min="1" max="100" placeholder="Độ ưu tiên (1-100)" />
+        <button type="submit">Đăng ký & Kiểm tra xung đột</button>
+      </form>
+      <div id="reg-msg" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <h2>3. Lịch tổng hợp (Asia/Ho_Chi_Minh)</h2>
+      <table>
+        <thead><tr><th>Giờ</th><th>PURPOSE</th><th>Trạng thái</th></tr></thead>
+        <tbody id="timeline-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h2>4. Xung đột lịch</h2><pre id="conflicts-box" class="muted">[]</pre></div>
+    <div class="card"><h2>5. Hàng đợi trung tâm & Workers</h2><pre id="queue-box" class="muted">{}</pre></div>
+    <div class="card"><h2>6. Lịch xuất bản dài hạn & Analytics</h2><pre id="pub-box" class="muted">{}</pre></div>
+    <div class="card"><h2>7. Kết nối, Audit Log & Lỗi</h2><pre id="health-box" class="muted">{}</pre></div>
+  </div>
+
+  <script>
+    async function loadSnapshot() {
+      try {
+        const res = await fetch('/api/universal-scheduler/snapshot');
+        const data = await res.json();
+        renderSnapshot(data);
+      } catch (e) {
+        document.getElementById('purpose-list').textContent = 'Chế độ xem tĩnh (kết nối /api/universal-scheduler/snapshot để nạp dữ liệu trực tiếp).';
+      }
+    }
+
+    function renderSnapshot(data) {
+      const plist = document.getElementById('purpose-list');
+      plist.innerHTML = (data.purposes || []).map(p =>
+        `<div style="margin-bottom:8px"><b>${p.purpose_id}</b> — ${p.purpose_name} <span class="badge ${p.enabled ? 'on' : 'off'}">${p.enabled ? 'ACTIVE' : 'PAUSED'}</span><div class="muted">Pipeline: ${p.pipeline_id} | Queue: ${p.queue_id} | Priority: ${p.priority}</div></div>`
+      ).join('') || 'Chưa có PURPOSE nào.';
+
+      const tb = document.getElementById('timeline-body');
+      tb.innerHTML = (data.unified_timeline || []).map(r =>
+        `<tr><td><b>${r.slot}</b></td><td>${r.purpose_id}</td><td>${r.enabled ? 'Hoạt động' : 'Tạm dừng'}</td></tr>`
+      ).join('');
+
+      document.getElementById('conflicts-box').textContent = JSON.stringify(data.conflicts || [], null, 2);
+      document.getElementById('queue-box').textContent = JSON.stringify({ lanes: data.queue_lanes, workers: data.workers }, null, 2);
+      document.getElementById('pub-box').textContent = JSON.stringify({ publishing_calendar: data.publishing_calendar, analytics: data.analytics }, null, 2);
+      document.getElementById('health-box').textContent = JSON.stringify({ connectivity: data.connectivity, audit_tail: (data.audit_log || []).slice(-5) }, null, 2);
+    }
+
+    document.getElementById('register-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const payload = {
+        purpose_id: document.getElementById('p-id').value.trim(),
+        purpose_name: document.getElementById('p-name').value.trim(),
+        adapter_name: document.getElementById('p-adapter').value,
+        slots: document.getElementById('p-slots').value.split(',').map(s => s.trim()).filter(Boolean),
+        priority: Number(document.getElementById('p-priority').value || 60),
+      };
+      try {
+        const res = await fetch('/api/universal-scheduler/register', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        });
+        const out = await res.json();
+        document.getElementById('reg-msg').textContent = 'Đã đăng ký: ' + (out.purpose ? out.purpose.purpose_id : JSON.stringify(out));
+        loadSnapshot();
+      } catch (e) {
+        document.getElementById('reg-msg').textContent = 'Lỗi kết nối API: ' + e;
+      }
+    });
+
+    loadSnapshot();
+  </script>
+</body>
+</html>

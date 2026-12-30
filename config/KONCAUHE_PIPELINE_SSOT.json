@@ -1,45 +1,481 @@
 {
-  "schema_version": "KONCAUHE_PIPELINE_SSOT_V5",
-  "pipeline_version": "5.0.0",
-  "updated_at_vn": "2026-12-24 10:46:00+07:00",
-  "drive_ssot_id": "1YKQJ-ILXNm0BgqJixnuon0IdslTquVGg",
-  "screen_command_config_id": "136ctV_VRCcklmW4OL4j5Zk81D7a9ORey",
-  "orchestration_owner": "GEMINI",
-  "allow_github_image_gen": false,
-  "allow_raw_docx_bypass": false,
-  "handover_gates": [
-    "WAITING_FOR_GEMINI_PRODUCTION",
-    "GEMINI_PRODUCTION_COMPLETED",
-    "ASSET_VALIDATION_PASSED",
-    "READY_FOR_GITHUB_RENDER"
-  ],
-  "current_gate": "WAITING_FOR_GEMINI_PRODUCTION",
-  "publication_id_keys": [
-    "youtube_ch1_id",
-    "youtube_ch2_id",
-    "fb_kch_id",
-    "fb_dd_id"
-  ],
-  "engines": [
-    "AUDIO_STORY_ENGINE",
-    "KARAOKE_ENGINE"
-  ],
-  "manifests": [
-    "PIPELINE_VERSION.json",
-    "ASSET_MANIFEST.json",
-    "SCENE_MANIFEST.json",
-    "RENDER_MANIFEST.json",
-    "CHECKSUM_MANIFEST.json",
-    "ERROR_RECOVERY_LOG.json",
-    "ASSET_RETENTION_POLICY.json",
-    "KARAOKE_TIMING_MANIFEST.json"
-  ],
-  "dual_lane_isolation": {
-    "render_now_independent_from_schedule": true,
-    "lanes": [
-      "RENDER_NOW",
-      "SCHEDULE"
+  "schema_version": "KONCAUHE_PIPELINE_SSOT_V6",
+  "pipeline_version": "6.0.0",
+  "updated_at_vn": "2026-12-30 05:01:16+0000",
+  "core_principle": "No real verified asset -> no render; no quality gate pass -> no publish; no safety confirmation -> no purge.",
+  "screen_first_authority": {
+    "enabled": true,
+    "screen_command_config_id": "136ctV_VRCcklmW4OL4j5Zk81D7a9ORey",
+    "conflict_check_required": true
+  },
+  "architecture_4_tiers": {
+    "tier_1_gemini_production_engine": {
+      "orchestration_owner": "GEMINI",
+      "allow_github_image_gen": false,
+      "sub_engines": [
+        "AUDIO_STORY_ENGINE",
+        "KARAOKE_ENGINE"
+      ],
+      "asset_reality_rule": "Never declare an asset created from prompt/JSON alone; require real file/Drive ID, size > 0, and SHA-256 in ASSET_MANIFEST.json and CHECKSUM_MANIFEST.json."
+    },
+    "tier_2_drive_and_sheets_ssot": {
+      "required_manifests": [
+        "PIPELINE_VERSION.json",
+        "ASSET_MANIFEST.json",
+        "SCENE_MANIFEST.json",
+        "RENDER_MANIFEST.json",
+        "CHECKSUM_MANIFEST.json",
+        "ERROR_RECOVERY_LOG.json",
+        "ASSET_RETENTION_POLICY.json",
+        "KARAOKE_TIMING_MANIFEST.json"
+      ],
+      "drive_queue_folder_id": "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH",
+      "brand_assets_folder_id": "1k05zcE6CNbTjCnyz7M0r46CATsxLRaIY",
+      "sheets_coordinator_id": "1vO-Y7GUyNph0QgjILYoZDigaBiM1XwCwqZKXfvyHskc",
+      "published_history_id": "1-xcU2GKZysHokCc5ZXLUQSynINN36M6v",
+      "catholic_chicago_dictionary_id": "190enre8KKiFwRc_cqhE9QIiN6spk6f5M"
+    },
+    "tier_3_ubuntu_control_center": {
+      "allow_raw_docx_bypass": false,
+      "handover_gates": [
+        "WAITING_FOR_GEMINI_PRODUCTION",
+        "GEMINI_PRODUCTION_COMPLETED",
+        "ASSET_VALIDATION_PASSED",
+        "READY_FOR_GITHUB_RENDER"
+      ],
+      "current_gate": "WAITING_FOR_GEMINI_PRODUCTION"
+    },
+    "tier_4_github_actions_ffmpeg_and_qa": {
+      "mode": "FFMPEG_ONLY_WITH_QUALITY_GATE",
+      "pre_render_checks": [
+        "assets_exist_and_readable",
+        "sha256_match",
+        "audio_decodable",
+        "duration_alignment"
+      ],
+      "post_render_checks": [
+        "non_silent_audio",
+        "exact_aspect_ratio",
+        "no_black_or_frozen_frames",
+        "subtitle_safe_bounds",
+        "valid_h264_aac_lc"
+      ]
+    }
+  },
+  "transaction_state_machine": {
+    "ids": [
+      "CONTENT_ID",
+      "RENDER_ID",
+      "PUBLICATION_ID"
     ],
-    "cross_lane_lock": false
+    "states": [
+      "QUEUED",
+      "PROCESSING",
+      "PRODUCED",
+      "VALIDATED",
+      "RENDERING",
+      "RENDERED",
+      "PUBLISHING",
+      "PUBLISHED"
+    ],
+    "error_states": [
+      "FAILED",
+      "RECOVERY_PENDING"
+    ],
+    "fallback_to_ky01_allowed": false,
+    "separate_render_and_publish_success": true
+  },
+  "publication_targets_4_independent_ids": [
+    {
+      "key": "youtube_ch1_id",
+      "platform": "YouTube",
+      "channel": "Truyen co (YOUTUBE_TOKEN_JSON)",
+      "ratio": "16:9"
+    },
+    {
+      "key": "youtube_ch2_id",
+      "platform": "YouTube",
+      "channel": "Giua Dai Ngan (YOUTUBE_TOKEN_2_JSON)",
+      "ratio": "16:9"
+    },
+    {
+      "key": "fb_kch_id",
+      "platform": "Facebook",
+      "channel": "Kon Cau He",
+      "ratio": "9:16"
+    },
+    {
+      "key": "fb_dd_id",
+      "platform": "Facebook",
+      "channel": "DA DONG",
+      "ratio": "9:16"
+    }
+  ],
+  "text_3_layer_isolation": {
+    "layer_1": "SOURCE_TEXT (immutable verbatim original)",
+    "layer_2": "NORMALIZED_TEXT (context-aware K'Ho, Catholic, Chicago expansion)",
+    "layer_3": "TTS_TEXT (final speech-ready layer)",
+    "low_confidence_ocr_policy": "Route to manual review queue; never guess words."
+  },
+  "render_principles_v5": {
+    "motion_policy": "Forbid prolonged static frames; follow screen-selected Kieu phoi and content genre (Parallax/Pan/Zoom/Layer/Rhythm); use Ken Burns + xfade 1.0-1.5s only as default fallback.",
+    "sfx_tiered_policy": {
+      "normal_image_cut": "Crossfade only (no SFX spam)",
+      "section_transition": "Subtle contextual SFX",
+      "chapter_or_climax_highland": "3s Gong SFX (context-appropriate only)"
+    },
+    "audio_mastering": {
+      "sample_rate_hz": 48000,
+      "channels": "Stereo",
+      "codec": "AAC-LC",
+      "bitrate_kbps": 256,
+      "target_lufs": -16.0,
+      "true_peak_dbtp_max": -1.0,
+      "bgm_ducking": "dynamic_voice_responsive",
+      "outro_fade_out": "smooth_never_abrupt"
+    },
+    "json_compatibility": {
+      "primary_schema": "v3",
+      "backward_compat_schema": "v2",
+      "single_source_generation": true
+    }
+  },
+  "karaoke_10_stage_engine": [
+    "01_READ_SHEET_MUSIC",
+    "02_DETECT_MELODY_PITCH_DURATION",
+    "03_OCR_LYRICS_AND_DIACRITICS",
+    "04_ANALYZE_SONG_STRUCTURE",
+    "05_ARRANGE_INSTRUMENTAL",
+    "06_WORD_SYLLABLE_TIMING_SYNC",
+    "07_CREATE_16X9_AND_9X16_VISUALS",
+    "08_GENERATE_KARAOKE_HIGHLIGHT_ASS",
+    "09_FFMPEG_RENDER",
+    "10_MELODY_LYRIC_SYNC_QA"
+  ],
+  "asset_retention_policy": {
+    "permanent_protected": [
+      "00_Brand_Assets",
+      "bai06"
+    ],
+    "retain_after_publish": [
+      "master_json_v3",
+      "ocr_source_text",
+      "final_audio",
+      "generated_images_16x9_9x16",
+      "final_mp4_within_retention_window"
+    ],
+    "auto_purge_after_verified_publish": [
+      "temp_cache",
+      "6mb_chunks",
+      "github_runner_scratch"
+    ],
+    "never_delete_last_unique_copy": true
+  },
+  "ten_mandatory_technical_gates": [
+    "Asset Verification",
+    "SHA-256 Checksum",
+    "Scene Continuity",
+    "Audio-Visual Synchronization",
+    "Render Quality Gate",
+    "Publication Transaction",
+    "Retry & Recovery",
+    "Version Control",
+    "Asset Retention",
+    "Final Output Verification"
+  ],
+  "migrated_from_schema": "KONCAUHE_PIPELINE_SSOT_V5",
+  "migrated_at_utc": "2026-12-30T05:01:16.679568+00:00",
+  "universal_orchestrator": {
+    "schema_version": "KONCAUHE_PIPELINE_SSOT_V6",
+    "timezone": "Asia/Ho_Chi_Minh",
+    "state_revision": 1,
+    "purpose_registry": {
+      "PURPOSE_KARAOKE": {
+        "purpose_id": "PURPOSE_KARAOKE",
+        "purpose_name": "Karaoke Thánh Ca Tiếng K'Ho",
+        "description": "Sản xuất đủ 5 phiên bản Karaoke độc lập (Tone Gốc, Tone Nam, Tone Nữ, Song Ca Nam & Nữ, Nhạc Không Lời) chuẩn Dual-Engine V2026 + SFZ Tây Nguyên và chữ 2 hàng cân đối.",
+        "enabled": true,
+        "pipeline_id": "PIPELINE_KARAOKE_5V",
+        "schedule_id": "SCHED_KARAOKE_4X",
+        "queue_id": "QUEUE_KARAOKE",
+        "priority": 80,
+        "resource_profile": {
+          "cpu_cores": 2.0,
+          "ram_gb": 4.0,
+          "gpu_required": false,
+          "vram_gb": 0.0,
+          "disk_gb": 6.0,
+          "network_mbps": 25.0,
+          "max_concurrent_jobs": 2,
+          "max_worker_share_ratio": 0.6,
+          "capabilities": [
+            "ffmpeg",
+            "fluidsynth",
+            "sfz",
+            "ass_2row"
+          ]
+        },
+        "rendering_profile": {
+          "formats": [
+            "16:9",
+            "9:16"
+          ],
+          "audio_bitrate": "384k",
+          "sample_rate_hz": 48000,
+          "ass_max_rows": 2,
+          "use_shared_intro_outro": false,
+          "mandatory_versions": [
+            "K01",
+            "K02",
+            "K03",
+            "K04",
+            "K05"
+          ]
+        },
+        "quality_profile": {
+          "require_omr_musicxml_verified": true,
+          "require_all_5_versions": true,
+          "target_lufs": -16.0,
+          "true_peak_dbtp_max": -1.0
+        },
+        "publishing_profile": {
+          "platforms": [
+            "youtube",
+            "facebook"
+          ],
+          "channels": {
+            "youtube": [
+              "yt_main",
+              "yt_ch2_giua_dai_ngan"
+            ],
+            "facebook": [
+              "fb_koncauhe",
+              "fb_dadong"
+            ]
+          },
+          "default_cycle_days": {
+            "K01": 0,
+            "K02": 1,
+            "K03": 2,
+            "K04": 3,
+            "K05": 4
+          },
+          "k05_youtube_only": true
+        },
+        "storage_profile": {
+          "drive_root": "KONCAUHE_KARAOKE",
+          "retain_archive_after_publish": true
+        },
+        "retry_policy": {
+          "max_retries": 3,
+          "backoff_seconds": 120
+        },
+        "dependencies": [],
+        "created_at": "2026-12-30T05:01:16.679956+00:00",
+        "updated_at": "2026-12-30T05:01:16.679956+00:00"
+      },
+      "PURPOSE_AUDIOSTORY": {
+        "purpose_id": "PURPOSE_AUDIOSTORY",
+        "purpose_name": "AudioStory Sách Nói & Truyện Kể K'Ho",
+        "description": "Đọc sách nguyên văn OCR + chuẩn hóa phát âm K'Ho khomain/SIL, tách biệt tuyệt đối nhạc nền khỏi Karaoke, ghép Intro/Outro chung và xuất bản đa kênh.",
+        "enabled": true,
+        "pipeline_id": "PIPELINE_AUDIOSTORY_V5",
+        "schedule_id": "SCHED_AUDIOSTORY_4X",
+        "queue_id": "QUEUE_AUDIOSTORY",
+        "priority": 80,
+        "resource_profile": {
+          "cpu_cores": 2.0,
+          "ram_gb": 4.0,
+          "gpu_required": false,
+          "vram_gb": 0.0,
+          "disk_gb": 6.0,
+          "network_mbps": 25.0,
+          "max_concurrent_jobs": 2,
+          "max_worker_share_ratio": 0.6,
+          "capabilities": [
+            "ffmpeg",
+            "ocr",
+            "tts_khomain"
+          ]
+        },
+        "rendering_profile": {
+          "formats": [
+            "16:9",
+            "9:16"
+          ],
+          "audio_bitrate": "256k",
+          "sample_rate_hz": 48000,
+          "use_shared_intro_outro": true,
+          "block_karaoke_bgm_bleed": true
+        },
+        "quality_profile": {
+          "require_ocr_verified": true,
+          "preserve_book_state": true,
+          "target_lufs": -16.0,
+          "true_peak_dbtp_max": -1.5
+        },
+        "publishing_profile": {
+          "platforms": [
+            "youtube",
+            "facebook"
+          ],
+          "channels": {
+            "youtube": [
+              "yt_main",
+              "yt_shorts"
+            ],
+            "facebook": [
+              "fb_koncauhe",
+              "fb_dadong"
+            ]
+          }
+        },
+        "storage_profile": {
+          "drive_queue_folder_id": "1xoB2SdxAvQZSaqIhgwCI77TxZN_JKWJH",
+          "retain_archive_after_publish": true
+        },
+        "retry_policy": {
+          "max_retries": 3,
+          "backoff_seconds": 120
+        },
+        "dependencies": [],
+        "created_at": "2026-12-30T05:01:16.679956+00:00",
+        "updated_at": "2026-12-30T05:01:16.679956+00:00"
+      }
+    },
+    "pipelines": {
+      "PIPELINE_KARAOKE_5V": {
+        "pipeline_id": "PIPELINE_KARAOKE_5V",
+        "adapter_name": "karaoke",
+        "stages": [
+          "01_READ_SHEET_MUSIC",
+          "02_OMR_MUSICXML",
+          "03_DUAL_ENGINE_AUDIO_5V",
+          "04_VISUALS_AND_ASS_2ROW",
+          "05_FFMPEG_RENDER_5V",
+          "06_QUALITY_GATE_5V"
+        ],
+        "timeout_seconds": 5400,
+        "config": {
+          "mandatory_versions": [
+            "K01",
+            "K02",
+            "K03",
+            "K04",
+            "K05"
+          ]
+        }
+      },
+      "PIPELINE_AUDIOSTORY_V5": {
+        "pipeline_id": "PIPELINE_AUDIOSTORY_V5",
+        "adapter_name": "audiostory",
+        "stages": [
+          "01_BOOK_SOURCE_AND_OCR",
+          "02_KHOMAIN_NORMALIZATION",
+          "03_TTS_AND_CLEAN_AUDIO",
+          "04_VISUALS_16x9_9x16",
+          "05_FFMPEG_RENDER",
+          "06_QUALITY_GATE"
+        ],
+        "timeout_seconds": 5400,
+        "config": {
+          "preserve_existing_ocr_and_khomain": true
+        }
+      }
+    },
+    "schedules": {
+      "SCHED_KARAOKE_4X": {
+        "schedule_id": "SCHED_KARAOKE_4X",
+        "purpose_id": "PURPOSE_KARAOKE",
+        "schedule_type": "daily",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "slots": [
+          "06:30",
+          "11:45",
+          "19:00",
+          "21:30"
+        ],
+        "days_of_week": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "specific_dates": [],
+        "interval_minutes": 0,
+        "event_triggers": [],
+        "enabled": true,
+        "locked": true,
+        "allow_parallel": true,
+        "valid_from": "",
+        "valid_until": ""
+      },
+      "SCHED_AUDIOSTORY_4X": {
+        "schedule_id": "SCHED_AUDIOSTORY_4X",
+        "purpose_id": "PURPOSE_AUDIOSTORY",
+        "schedule_type": "daily",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "slots": [
+          "08:00",
+          "13:15",
+          "20:15",
+          "23:00"
+        ],
+        "days_of_week": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "specific_dates": [],
+        "interval_minutes": 0,
+        "event_triggers": [],
+        "enabled": true,
+        "locked": true,
+        "allow_parallel": true,
+        "valid_from": "",
+        "valid_until": ""
+      }
+    },
+    "job_registry": {},
+    "queue_state": {
+      "lanes": {
+        "QUEUE_KARAOKE": [],
+        "QUEUE_AUDIOSTORY": []
+      },
+      "fair_cursor": 0
+    },
+    "resource_state": {
+      "workers": {},
+      "drive_connected": true,
+      "drive_free_gb": 100.0
+    },
+    "pipeline_state": {
+      "karaoke_songs": {},
+      "audiostory_books": {}
+    },
+    "asset_registry": {},
+    "publishing_calendar": {},
+    "publishing_state": {
+      "platform_rate_limits": {},
+      "published_keys": []
+    },
+    "analytics": {
+      "records": [],
+      "recommendations": []
+    },
+    "error_logs": [],
+    "recovery_state": {
+      "pending_drive_sync": false,
+      "last_reconciled_at": "",
+      "last_backup_path": ""
+    },
+    "audit_log": []
   }
 }

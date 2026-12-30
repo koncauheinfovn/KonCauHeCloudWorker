@@ -1,0 +1,113 @@
+name: 3. KONCAUHE Universal Purpose-Based Scheduler (8-Slot Default — SSOT Driven)
+on:
+  schedule:
+    # 4 khung gio PURPOSE_KARAOKE (Asia/Ho_Chi_Minh -> UTC): 06:30, 11:45, 19:00, 21:30
+    - cron: "30 23 * * *"
+    - cron: "45 4 * * *"
+    - cron: "0 12 * * *"
+    - cron: "30 14 * * *"
+    # 4 khung gio PURPOSE_AUDIOSTORY (Asia/Ho_Chi_Minh -> UTC): 08:00, 13:15, 20:15, 23:00
+    - cron: "0 1 * * *"
+    - cron: "15 6 * * *"
+    - cron: "15 13 * * *"
+    - cron: "0 16 * * *"
+  workflow_dispatch:
+    inputs:
+      purpose_id:
+        description: "PURPOSE_ID cần kích hoạt (để trống = đọc tự động từ PURPOSE Registry SSOT)"
+        required: false
+        default: ""
+      ky:
+        description: "Số Kỳ cần render (0 = tự động)"
+        required: false
+        default: "0"
+      queue_file:
+        description: "Tên tệp JSON hàng đợi trên Drive (để trống = tự quét)"
+        required: false
+        default: ""
+concurrency:
+  group: koncauhe-universal-scheduler-singleton
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  universal-scheduler-dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cache Python pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-py311-pypdf-edgetts-gtts-gapi-v1
+          restore-keys: |
+            ${{ runner.os }}-pip-py311-
+      - name: Install FFmpeg, OCR & Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg poppler-utils tesseract-ocr tesseract-ocr-vie > /dev/null
+          pip install --cache-dir ~/.cache/pip -U -q pypdf edge-tts gTTS google-api-python-client google-auth google-auth-oauthlib google-auth-httplib2 requests python-dotenv pillow
+      - name: Run Universal Purpose-Based Scheduler Tick (SSOT V6)
+        id: univ_tick
+        run: |
+          python3 scripts/universal_scheduler_tick.py \
+            --ssot config/KONCAUHE_PIPELINE_SSOT.json \
+            --purpose "${{ github.event.inputs.purpose_id || '' }}" \
+            --reconcile-minutes 90
+      - name: Render & Dispatch Scheduled Job (Full HD 16:9 & 9:16)
+        if: steps.univ_tick.outputs.purpose_id != ''
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_2_ACCESS_TOKEN: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+          FB_TOKEN_KONCAUHE: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_TOKEN_DADONG: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+          KCH_TOKEN_YT_B64: ${{ secrets.KCH_TOKEN_YT_B64 }}
+          KCH_TOKEN_YT_PL_B64: ${{ secrets.KCH_TOKEN_YT_PL_B64 }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+          KCH_ACTIVE_BOOK_STATE_B64: ${{ secrets.KCH_ACTIVE_BOOK_STATE_B64 }}
+          KCH_TOKEN_MAIN_B64: ${{ secrets.KCH_TOKEN_MAIN_B64 }}
+          UNIVERSAL_PURPOSE_ID: ${{ steps.univ_tick.outputs.purpose_id }}
+          UNIVERSAL_PIPELINE_ID: ${{ steps.univ_tick.outputs.pipeline_id }}
+          UNIVERSAL_JOB_ID: ${{ steps.univ_tick.outputs.job_id }}
+          QUEUE_FILE_NAME: ${{ github.event.inputs.queue_file || '' }}
+        run: |
+          if [ -n "$KCH_ACTIVE_BOOK_STATE_B64" ]; then
+            mkdir -p "$(dirname 'active_book_state.json')"
+            echo "$KCH_ACTIVE_BOOK_STATE_B64" | base64 -d | gunzip > 'active_book_state.json'
+          fi
+          python3 -u scripts/koncauhe_cloud_render.py \
+            --book-id "" \
+            --ky "${{ github.event.inputs.ky || '0' }}" \
+            --aspect both
+      - name: Auto-publish Verified Assets to Social Media
+        if: success() && steps.univ_tick.outputs.purpose_id != ''
+        env:
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_TOKEN_2_JSON: ${{ secrets.YOUTUBE_TOKEN_2_JSON }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_PAGE_2_ACCESS_TOKEN: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_2_ID: ${{ secrets.FB_PAGE_2_ID }}
+          FB_TOKEN_KONCAUHE: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          FB_TOKEN_DADONG: ${{ secrets.FB_PAGE_2_ACCESS_TOKEN }}
+        run: |
+          python3 github_drive_to_social.py
+      - name: 3-Tier Post-Publish Purge (Keep Post IDs Only)
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GDRIVE_TOKEN_JSON: ${{ secrets.GDRIVE_TOKEN_JSON }}
+          GOOGLE_DRIVE_TOKEN_JSON: ${{ secrets.GOOGLE_DRIVE_TOKEN_JSON }}
+          KCH_TOKEN_DRIVE_B64: ${{ secrets.KCH_TOKEN_DRIVE_B64 }}
+        run: python3 scripts/kch_post_publish_purge.py || true
