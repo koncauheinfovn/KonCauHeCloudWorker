@@ -272,61 +272,261 @@ def _delete_github_run_artifacts(gh_repo: str, gh_run_id: str, gh_token: str) ->
         results.append({"status": "error", "error": str(exc)})
     return results
 
+def _normalize_stem_base(stem: str) -> str:
+    """Normalize a video stem to lowercase base without _16x9/_9x16/.mp4 suffixes."""
+    s = str(stem or "").strip().lower()
+    if s.endswith(".mp4"):
+        s = s[:-4]
+    for suf in ("_16x9", "_9x16", "-16x9", "-9x16"):
+        if s.endswith(suf):
+            s = s[: -len(suf)]
+            break
+    return s.strip("_ -")
 
-def _unlock_published_history(
+
+def _extract_social_ids_from_text(text: str) -> set[str]:
+    """Extract YouTube (watch/short/youtu.be) and Facebook video IDs from a URL or text."""
+    s = str(text or "")
+    found: set[str] = set()
+    for pat in (
+        r"youtu\.be/([A-Za-z0-9_-]{8,15})",
+        r"youtube\.com/shorts/([A-Za-z0-9_-]{8,15})",
+        r"youtube\.com/watch\?v=([A-Za-z0-9_-]{8,15})",
+        r"/videos/(\d{8,25})",
+    ):
+        for m in re.findall(pat, s):
+            found.add(m.strip())
+    return found
+
+
+def purge_all_traces_after_recall(
     drive_service: Any,
-    queue_folder_id: str,
-    kch_video_id: str,
-    ky: Any = None,
-    stem: str = "",
-) -> bool:
-    fid = _find_json_file(drive_service, queue_folder_id, PUBLISHED_HISTORY_FILENAME) or PUBLISHED_HISTORY_ID
-    try:
-        hist = _read_json_file(drive_service, fid)
-    except Exception as exc:
-        log.warning("Failed to read %s during purge: %s", PUBLISHED_HISTORY_FILENAME, exc)
-        return False
-
-    changed = False
-    stem_low = str(stem or "").strip().lower()
-    if stem_low and isinstance(hist.get("published_stems"), list):
-        new_stems = [s for s in hist["published_stems"] if str(s or "").strip().lower() != stem_low]
-        if len(new_stems) != len(hist["published_stems"]):
-            hist["published_stems"] = new_stems
-            changed = True
-
-    if ky is not None and isinstance(hist.get("published_kys"), list):
+    queue_folder_id: str = DEFAULT_QUEUE_FOLDER_ID,
+    kch_video_id: str = "",
+    youtube_ids: Optional[List[str]] = None,
+    fb_kch_ids: Optional[List[str]] = None,
+    fb_dd_ids: Optional[List[str]] = None,
+    kys: Optional[List[int]] = None,
+    stems: Optional[List[str]] = None,
+    gh_token: str = "",
+    gh_repo: str = "",
+    reason: str = "",
+) -> Dict[str, Any]:
+    """Atomic zero-trace recall cleanup across PUBLISHED_HISTORY.json, VIDEO_LEDGER.json, Drive, and GitHub."""
+    folder = queue_folder_id or DEFAULT_QUEUE_FOLDER_ID
+    target_kch_ids: set[str] = {kch_video_id.strip()} if (kch_video_id or "").strip() else set()
+    target_social_ids: set[str] = set()
+    for lst in (youtube_ids or [], fb_kch_ids or [], fb_dd_ids or []):
+        for item in lst:
+            val = str(item or "").strip()
+            if val:
+                target_social_ids.add(val)
+    target_kys: set[int] = set()
+    for k in (kys or []):
         try:
-            ky_int = int(ky)
-            new_kys = [k for k in hist["published_kys"] if int(k) != ky_int]
-            if len(new_kys) != len(hist["published_kys"]):
-                hist["published_kys"] = new_kys
-                changed = True
+            target_kys.add(int(k))
         except Exception:
             pass
+    target_base_stems: set[str] = set()
+    for st in (stems or []):
+        b = _normalize_stem_base(st)
+        if b:
+            target_base_stems.add(b)
 
-    if isinstance(hist.get("records"), list):
-        new_recs = []
-        for rec in hist["records"]:
+    # 1. Scan VIDEO_LEDGER.json for any matching entries (by kch_video_id, social ID, stem, or ky)
+    ledger = load_video_ledger(drive_service, folder)
+    videos = ledger.setdefault("videos", {})
+    matched_ledger_ids: List[str] = []
+    drive_targets: List[str] = []
+    gh_run_ids: List[str] = []
+
+    for vid, rec in list(videos.items()):
+        if not isinstance(rec, dict):
+            continue
+        rec_base = _normalize_stem_base(str(rec.get("stem") or ""))
+        rec_soc_ids: set[str] = set()
+        soc = rec.get("social_publications") or {}
+        if isinstance(soc, dict):
+            for entry in soc.values():
+                if isinstance(entry, dict):
+                    svid = str(entry.get("video_id") or "").strip()
+                    if svid:
+                        rec_soc_ids.add(svid)
+                    rec_soc_ids.update(_extract_social_ids_from_text(str(entry.get("url") or "")))
+        rec_ky = rec.get("ky")
+        try:
+            rec_ky_int = int(rec_ky) if rec_ky is not None else None
+        except Exception:
+            rec_ky_int = None
+
+        hit = (
+            (vid in target_kch_ids)
+            or bool(rec_soc_ids & target_social_ids)
+            or (rec_base and rec_base in target_base_stems)
+            or (rec_ky_int is not None and rec_ky_int in target_kys)
+        )
+        if not hit:
+            continue
+
+        matched_ledger_ids.append(vid)
+        target_kch_ids.add(vid)
+        if rec_base:
+            target_base_stems.add(rec_base)
+        if rec_ky_int is not None:
+            target_kys.add(rec_ky_int)
+        target_social_ids.update(rec_soc_ids)
+
+        manifest = dict(rec.get("artifacts_manifest") or {})
+        for key in ("drive_json_file_id", "drive_assets_folder_id"):
+            val = str(manifest.get(key) or "").strip()
+            if val and val not in drive_targets:
+                drive_targets.append(val)
+        for val in manifest.get("drive_output_file_ids") or []:
+            sval = str(val or "").strip()
+            if sval and sval not in drive_targets:
+                drive_targets.append(sval)
+        run_id = str(manifest.get("github_run_id") or (rec.get("environment") or {}).get("gh_run_id") or "").strip()
+        if run_id and run_id not in gh_run_ids:
+            gh_run_ids.append(run_id)
+
+    # Remove matched entries completely from VIDEO_LEDGER.json (zero trace)
+    for vid in matched_ledger_ids:
+        videos.pop(vid, None)
+    if matched_ledger_ids:
+        save_video_ledger(drive_service, folder, ledger)
+
+    # 2. Purge Drive & GitHub artifacts for matched entries (respecting PROTECTED_DRIVE_IDS)
+    drive_results = [_trash_drive_id(drive_service, fid) for fid in drive_targets]
+    gh_results: List[Dict[str, Any]] = []
+    for run_id in gh_run_ids:
+        gh_results.extend(_delete_github_run_artifacts(gh_repo, run_id, gh_token))
+
+    # 3. Atomic zero-trace cleanup in PUBLISHED_HISTORY.json (records, published_stems, ALL dest_locks, published_kys)
+    hist_fid = _find_json_file(drive_service, folder, PUBLISHED_HISTORY_FILENAME) or PUBLISHED_HISTORY_ID
+    removed_records = 0
+    removed_stems_cnt = 0
+    removed_dest_locks_cnt = 0
+    removed_kys: List[int] = []
+    history_updated = False
+
+    try:
+        hist = _read_json_file(drive_service, hist_fid)
+    except Exception as exc:
+        log.warning("Failed to read %s during zero-trace purge: %s", PUBLISHED_HISTORY_FILENAME, exc)
+        hist = {}
+
+    if hist:
+        old_records = hist.get("records") if isinstance(hist.get("records"), list) else []
+        kept_records = []
+        for rec in old_records:
             if not isinstance(rec, dict):
-                new_recs.append(rec)
+                kept_records.append(rec)
                 continue
             r_vid = str(rec.get("kch_video_id") or "").strip()
-            r_stem = str(rec.get("stem") or "").strip().lower()
+            r_stem_base = _normalize_stem_base(str(rec.get("stem") or ""))
+            r_soc_ids = _extract_social_ids_from_text(str(rec.get("url") or ""))
             r_ky = rec.get("ky")
-            match_id = r_vid and r_vid == kch_video_id
-            match_stem = stem_low and r_stem == stem_low
-            match_ky = ky is not None and r_ky is not None and str(r_ky) == str(ky)
-            if match_id or match_stem or (match_ky and not r_stem):
-                changed = True
-                continue
-            new_recs.append(rec)
-        hist["records"] = new_recs
+            try:
+                r_ky_int = int(r_ky) if r_ky is not None else None
+            except Exception:
+                r_ky_int = None
 
-    if changed:
-        hist["updated_at_vn"] = _now_vn_str()
-        _write_json_file(drive_service, queue_folder_id, PUBLISHED_HISTORY_FILENAME, hist, file_id=fid)
-    return changed
+            hit = (
+                (r_vid and r_vid in target_kch_ids)
+                or bool(r_soc_ids & target_social_ids)
+                or (r_stem_base and r_stem_base in target_base_stems)
+                or (r_ky_int is not None and r_ky_int in target_kys)
+            )
+            if hit:
+                removed_records += 1
+                if r_stem_base:
+                    target_base_stems.add(r_stem_base)
+                if r_ky_int is not None:
+                    target_kys.add(r_ky_int)
+                continue
+            kept_records.append(rec)
+
+        if removed_records > 0:
+            hist["records"] = kept_records
+            history_updated = True
+
+        # Clean published_stems (matching normalized base stem)
+        if target_base_stems and isinstance(hist.get("published_stems"), list):
+            old_ps = hist["published_stems"]
+            new_ps = [s for s in old_ps if _normalize_stem_base(str(s or "")) not in target_base_stems]
+            removed_stems_cnt = len(old_ps) - len(new_ps)
+            if removed_stems_cnt > 0:
+                hist["published_stems"] = new_ps
+                history_updated = True
+
+        # Clean ALL destination lists in dest_locks (yt_ch1, yt_ch2, fb_koncauhe, fb_dadong, yt_shorts_ch1, yt_shorts_ch2)
+        if target_base_stems and isinstance(hist.get("dest_locks"), dict):
+            for dest_key, stem_list in list(hist["dest_locks"].items()):
+                if not isinstance(stem_list, list):
+                    continue
+                new_list = [s for s in stem_list if _normalize_stem_base(str(s or "")) not in target_base_stems]
+                diff = len(stem_list) - len(new_list)
+                if diff > 0:
+                    hist["dest_locks"][dest_key] = new_list
+                    removed_dest_locks_cnt += diff
+                    history_updated = True
+
+        # Clean published_kys for any recalled ky that has no remaining live records
+        if target_kys and isinstance(hist.get("published_kys"), list):
+            live_kys: set[int] = set()
+            for rec in kept_records:
+                if isinstance(rec, dict) and rec.get("ky") is not None:
+                    try:
+                        live_kys.add(int(rec["ky"]))
+                    except Exception:
+                        pass
+            kys_to_drop = {k for k in target_kys if k not in live_kys}
+            if kys_to_drop:
+                new_kys = []
+                for k in hist["published_kys"]:
+                    try:
+                        ki = int(k)
+                    except Exception:
+                        new_kys.append(k)
+                        continue
+                    if ki in kys_to_drop:
+                        removed_kys.append(ki)
+                        continue
+                    new_kys.append(k)
+                if removed_kys:
+                    hist["published_kys"] = new_kys
+                    history_updated = True
+
+        if history_updated:
+            hist["updated_at_vn"] = _now_vn_str() + " +07:00"
+            events = hist.setdefault("recall_events", [])
+            if isinstance(events, list):
+                events.append(
+                    {
+                        "event": "ATOMIC_ZERO_TRACE_RECALL",
+                        "timestamp_vn": _now_vn_str() + " +07:00",
+                        "reason": str(reason or "EXACT_ID_RECALL"),
+                        "removed_records": removed_records,
+                        "removed_stems_count": removed_stems_cnt,
+                        "removed_dest_locks_count": removed_dest_locks_cnt,
+                        "removed_kys": sorted(set(removed_kys)),
+                        "purged_base_stems": sorted(target_base_stems),
+                    }
+                )
+            _write_json_file(drive_service, folder, PUBLISHED_HISTORY_FILENAME, hist, file_id=hist_fid)
+
+    return {
+        "ok": True,
+        "matched_ledger_ids": matched_ledger_ids,
+        "removed_records": removed_records,
+        "removed_stems_count": removed_stems_cnt,
+        "removed_dest_locks_count": removed_dest_locks_cnt,
+        "removed_kys": sorted(set(removed_kys)),
+        "purged_base_stems": sorted(target_base_stems),
+        "history_updated": history_updated,
+        "drive_results": drive_results,
+        "github_results": gh_results,
+    }
 
 
 def purge_drive_and_github_for_video_id(
@@ -337,92 +537,25 @@ def purge_drive_and_github_for_video_id(
     gh_repo: str = "",
     reason: str = "",
 ) -> Dict[str, Any]:
-    """Purge Drive artifacts, GitHub run artifacts, and unlock PUBLISHED_HISTORY.json."""
-    folder = queue_folder_id or DEFAULT_QUEUE_FOLDER_ID
-    ledger = load_video_ledger(drive_service, folder)
-    videos = ledger.setdefault("videos", {})
-    rec = videos.get(kch_video_id)
-    if not isinstance(rec, dict):
-        return {"ok": False, "kch_video_id": kch_video_id, "error": "kch_video_id not found in VIDEO_LEDGER.json"}
-
-    manifest = dict(rec.get("artifacts_manifest") or {})
-    drive_targets: List[str] = []
-    for key in ("drive_json_file_id", "drive_assets_folder_id"):
-        val = str(manifest.get(key) or "").strip()
-        if val and val not in drive_targets:
-            drive_targets.append(val)
-    for val in manifest.get("drive_output_file_ids") or []:
-        sval = str(val or "").strip()
-        if sval and sval not in drive_targets:
-            drive_targets.append(sval)
-
-    drive_results = [_trash_drive_id(drive_service, fid) for fid in drive_targets]
-    gh_run_id = str(manifest.get("github_run_id") or (rec.get("environment") or {}).get("gh_run_id") or "").strip()
-    repo_target = str(gh_repo or (rec.get("environment") or {}).get("gh_repo") or "").strip()
-    gh_results = _delete_github_run_artifacts(repo_target, gh_run_id, gh_token)
-    history_unlocked = _unlock_published_history(
-        drive_service, folder, kch_video_id, ky=rec.get("ky"), stem=str(rec.get("stem") or "")
+    """Wrapper delegating to atomic zero-trace recall cleanup."""
+    return purge_all_traces_after_recall(
+        drive_service=drive_service,
+        queue_folder_id=queue_folder_id,
+        kch_video_id=kch_video_id,
+        gh_token=gh_token,
+        gh_repo=gh_repo,
+        reason=reason,
     )
 
-    rec["status"] = "RECALLED_AND_PURGED"
-    rec["recalled_at_vn"] = _now_vn_str()
-    rec["recall_reason"] = str(reason or "RECALLED_BY_VIDEO_ID")
-    videos[kch_video_id] = rec
-    save_video_ledger(drive_service, folder, ledger)
 
-    return {
-        "ok": True,
-        "kch_video_id": kch_video_id,
-        "drive_results": drive_results,
-        "github_results": gh_results,
-        "history_unlocked": history_unlocked,
-        "status": rec["status"],
-        "recalled_at_vn": rec["recalled_at_vn"],
-    }
-
-
-def unlock_published_history_for_video_id(drive, queue_folder_id: str, kch_video_id: str) -> dict:
-    """Remove recalled kch_video_id records and their stems from PUBLISHED_HISTORY.json on Drive."""
-    import io, json
-    from googleapiclient.http import MediaIoBaseDownload, MediaInMemoryUpload
-
-    kch_id = (kch_video_id or "").strip()
-    if not kch_id:
-        return {"ok": False, "reason": "empty_kch_video_id"}
-    q = f"'{queue_folder_id}' in parents and name = 'PUBLISHED_HISTORY.json' and trashed = false"
-    files = drive.files().list(q=q, fields="files(id,name)", pageSize=5).execute().get("files", [])
-    if not files:
-        return {"ok": False, "reason": "PUBLISHED_HISTORY.json not found"}
-    fid = files[0]["id"]
-    buf = io.BytesIO()
-    dl = MediaIoBaseDownload(buf, drive.files().get_media(fileId=fid))
-    done = False
-    while not done:
-        _, done = dl.next_chunk()
-    data = json.loads(buf.getvalue().decode("utf-8"))
-
-    old_records = data.get("records") or []
-    removed_stems = set()
-    kept_records = []
-    for r in old_records:
-        if isinstance(r, dict) and str(r.get("kch_video_id") or "").strip() == kch_id:
-            st = str(r.get("stem") or "").strip()
-            if st:
-                removed_stems.add(st)
-        else:
-            kept_records.append(r)
-
-    removed_cnt = len(old_records) - len(kept_records)
-    if removed_cnt > 0:
-        data["records"] = kept_records
-        if removed_stems and isinstance(data.get("published_stems"), list):
-            data["published_stems"] = [s for s in data["published_stems"] if s not in removed_stems]
-        media = MediaInMemoryUpload(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), mimetype="application/json")
-        drive.files().update(fileId=fid, media_body=media).execute()
-
-    return {
-        "ok": True,
-        "kch_video_id": kch_id,
-        "removed_records": removed_cnt,
-        "removed_stems": sorted(removed_stems),
-    }
+def unlock_published_history_for_video_id(
+    drive: Any,
+    queue_folder_id: str,
+    kch_video_id: str,
+) -> Dict[str, Any]:
+    """Wrapper delegating to atomic zero-trace recall cleanup."""
+    return purge_all_traces_after_recall(
+        drive_service=drive,
+        queue_folder_id=queue_folder_id,
+        kch_video_id=kch_video_id,
+    )
