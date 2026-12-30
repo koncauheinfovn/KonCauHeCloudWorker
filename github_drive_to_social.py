@@ -29,7 +29,7 @@ def enforce_immutable_title(title, is_karaoke=False, is_short=False, filename_hi
     t = strip_author_and_forbidden(title or "")
     t = _kch_re.sub(r"\s+", " ", t).strip()
     hint = str(filename_hint or "")
-    is_karaoke_eff = bool(is_karaoke) or bool(_kch_re.search(r"(?i)\bkaraoke\b", f"{t} {hint}"))
+    is_karaoke_eff = bool(is_karaoke) or bool(_kch_re.search(r"(?i)(?:\bkaraoke\b|tone[\s_]+(?:gốc|goc|nam|nữ|nu)|song[\s_]*ca|hòa[\s_]*tấu|hoa[\s_]*tau)", f"{t} {hint}"))
     if is_karaoke_eff:
         t = _kch_re.sub(r"(?i)^(?:k[ỳy]|t[ậa]p)\s*0*\d{1,3}\s*[\|\-–—:\.]\s*", "", t).strip()
         mk = _kch_re.search(r"(?i)(?:^|[\s\|\-–—:(\[_\.])(?:bài|bai)\s*0*(\d{1,3})\b", f"{hint} {t}")
@@ -91,7 +91,9 @@ def enforce_immutable_description_7part(desc, title="", is_karaoke=False):
         )
         body_paras.append(official_block)
         joined_lower = "\n\n".join(body_paras).lower()
-    if (not is_karaoke) and ("git kah tơngai" not in joined_lower):
+    all_check_text = f"{title} {joined_lower} {' '.join(hashtag_paras)}".lower()
+    is_karaoke_eff = bool(is_karaoke) or bool(_kch_re.search(r"(?i)(?:\bkaraoke\b|tone[\s_]+(?:gốc|goc|nam|nữ|nu)|song[\s_]*ca|hòa[\s_]*tấu|hoa[\s_]*tau|#karaoke)", all_check_text))
+    if (not is_karaoke_eff) and ("git kah tơngai" not in joined_lower):
         closing = "Git kah tơngai, git kis sơnrài — Biết ý thức thời gian, biết sống với hoài niệm — Xin Đấng Emmanuel luôn ở cùng quý khán thính giả."
         body_paras.append(closing)
     deduped_tags = []
@@ -764,7 +766,7 @@ def _kch_queue_pending_playlist(drive, channel_key: str, video_id: str, stem: st
         "video_id": video_id,
         "stem": stem,
         "title": title,
-        "desc": str(desc or "")[:800],
+        "desc": str(desc or "")[:2000],
         "queued_at_vn": datetime.now(VN_TZ).strftime("%Y-%m-%d %H:%M:%S"),
     })
     _kch_save_pending_playlists(drive, fid, items)

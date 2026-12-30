@@ -313,9 +313,14 @@ def extract_dual_posts(job: dict, fallback_title: str) -> tuple[str, str]:
             title = sanitize_display_title(str(obj.get("title") or "").strip())
             body = str(obj.get("description") or obj.get("post_text") or obj.get("caption") or obj.get("body") or "").strip()
             tags = obj.get("hashtags")
-            # Strip accidental repeated title at line 1 of body
-            if title and body.startswith(title):
-                body = body[len(title):].lstrip(" \r\n|-:")
+            # Strip accidental repeated title at line 1 of body (including leading emoji/symbols)
+            if title and body:
+                first_line, _, rest_body = body.partition("\n")
+                clean_first = re.sub(r"^[^\wÀ-ỹĐđ\"'(\[ ]+", "", first_line).strip()
+                if clean_first.lower().startswith(title.lower()):
+                    body = rest_body.lstrip(" \r\n|-:")
+                elif body.startswith(title):
+                    body = body[len(title):].lstrip(" \r\n|-:")
             if title:
                 parts.append(title)
             if body:
