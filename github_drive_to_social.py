@@ -1,3 +1,12 @@
+
+KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
+
+def _kch_with_ai_disclosure(text):
+    s = "" if text is None else str(text)
+    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
+        return s
+    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+
 from post_parser import parse_post_text, ensure_youtube_playlist
 try:
     from scripts.mp4_integrity_guard import verify_or_repair_mp4
@@ -896,7 +905,7 @@ def ensure_playlist(yt) -> str:
         pl = yt.playlists().insert(
             part="snippet,status",
             body={
-                "snippet": {"title": PLAYLIST_TITLE, "description": PLAYLIST_DESC, "defaultLanguage": "vi"},
+                "snippet": {"title": PLAYLIST_TITLE, "description": _kch_with_ai_disclosure(PLAYLIST_DESC), "defaultLanguage": "vi"},
                 "status": {"privacyStatus": "public"},
             },
         ).execute()
@@ -998,7 +1007,7 @@ def upload_facebook(page_name: str, page_id: str, token: str, video_path: Path, 
                 "upload_phase": "finish",
                 "upload_session_id": session_id,
                 "title": title,
-                "description": desc,
+                "description": _kch_with_ai_disclosure(desc),
             },
             timeout=180,
         ),
@@ -1522,7 +1531,7 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
                     part="snippet,status",
                     body={
                         "id": pl_id,
-                        "snippet": {"title": pl_title, "description": pl_desc},
+                        "snippet": {"title": pl_title, "description": _kch_with_ai_disclosure(pl_desc)},
                         "status": {"privacyStatus": info.get("privacy", "public")},
                     },
                 ).execute()
@@ -1538,7 +1547,7 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
         res = yt.playlists().insert(
             part="snippet,status",
             body={
-                "snippet": {"title": pl_title, "description": pl_desc},
+                "snippet": {"title": pl_title, "description": _kch_with_ai_disclosure(pl_desc)},
                 "status": {"privacyStatus": "public"},
             },
         ).execute()
@@ -1677,7 +1686,7 @@ def main():
                         req = yt.videos().insert(
                             part="snippet,status",
                             body={
-                                "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
+                                "snippet": {"title": title, "description": _kch_with_ai_disclosure(desc), "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
                                 "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
                             },
                             media_body=MediaFileUpload(str(local_mp4), chunksize=8 * 1024 * 1024, resumable=True),
@@ -1725,7 +1734,7 @@ def main():
                         req2 = yt2.videos().insert(
                             part="snippet,status",
                             body={
-                                "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
+                                "snippet": {"title": title, "description": _kch_with_ai_disclosure(desc), "tags": tags, "categoryId": "22", "defaultLanguage": "vi"},
                                 "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
                             },
                             media_body=MediaFileUpload(str(local_mp4), chunksize=8 * 1024 * 1024, resumable=True),
@@ -1916,7 +1925,7 @@ def main():
                             sd1 = enforce_immutable_description_7part(short_desc, title=st1, is_karaoke=_is_kar_s1)
                             req = yt.videos().insert(
                                 part="snippet,status",
-                                body={"snippet": {"title": st1, "description": sd1, "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"}, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
+                                body={"snippet": {"title": st1, "description": _kch_with_ai_disclosure(sd1), "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"}, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
                                 media_body=MediaFileUpload(str(local_short), chunksize=8 * 1024 * 1024, resumable=True),
                             )
                             resp = None
@@ -1934,7 +1943,7 @@ def main():
                             sd2 = enforce_immutable_description_7part(short_desc, title=st2, is_karaoke=_is_kar_s2)
                             req2s = yt2.videos().insert(
                                 part="snippet,status",
-                                body={"snippet": {"title": st2, "description": sd2, "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"}, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
+                                body={"snippet": {"title": st2, "description": _kch_with_ai_disclosure(sd2), "tags": short_tags, "categoryId": "22", "defaultLanguage": "vi"}, "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}},
                                 media_body=MediaFileUpload(str(local_short), chunksize=8 * 1024 * 1024, resumable=True),
                             )
                             resp2s = None

@@ -1,3 +1,12 @@
+
+KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
+
+def _kch_with_ai_disclosure(text):
+    s = "" if text is None else str(text)
+    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
+        return s
+    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+
 import base64, json, os
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -55,7 +64,7 @@ def sync_channel(label: str, env_key: str, include_explicit: bool):
         created = yt.playlists().insert(
             part="snippet,status",
             body={
-                "snippet": {"title": PLAYLIST_TITLE, "description": PLAYLIST_DESC},
+                "snippet": {"title": PLAYLIST_TITLE, "description": _kch_with_ai_disclosure(PLAYLIST_DESC)},
                 "status": {"privacyStatus": "public"},
             },
         ).execute()

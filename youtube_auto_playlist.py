@@ -1,5 +1,14 @@
 import time
 #!/usr/bin/env python3
+
+KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
+
+def _kch_with_ai_disclosure(text):
+    s = "" if text is None else str(text)
+    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
+        return s
+    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+
 """
 Bộ định tuyến Danh sách phát YouTube cho KONCAUHE_YT_FB:
 - CHỈ áp dụng cho video do hệ thống tự động đăng lên (tuyệt đối KHÔNG quét hay đụng vào video cũ/cá nhân trên kênh).
@@ -74,7 +83,7 @@ def infer_playlist_for_uploaded_video(video_title: str, video_desc: str, existin
             "Nếu video thuộc cùng một loạt sách/chủ đề với 1 danh sách hiện có, chọn ĐÚNG tên danh sách đó. "
             "Nếu đây là một loạt sách/chủ đề MỚI KHÁC, hãy tạo tên danh sách phát riêng mới bằng tiếng Việt (tối đa 75 ký tự) "
             "và mô tả công khai kèm hashtags cho KONCAUHE.INFO.VN (không dùng 'độc giả' hay 'dân tộc thiểu số').\n"
-            'Chỉ trả về JSON: {"title": "...", "description": "..."}'
+            'Chỉ trả về JSON: {"title": "...", "description": _kch_with_ai_disclosure("...")}'
         )
         for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.5-flash-lite"):
             try:
@@ -117,7 +126,7 @@ def route_video_to_playlist(yt, video_id: str, video_title: str, video_desc: str
         created = yt.playlists().insert(
             part="snippet,status",
             body={
-                "snippet": {"title": pl_title, "description": pl_desc, "defaultLanguage": "vi"},
+                "snippet": {"title": pl_title, "description": _kch_with_ai_disclosure(pl_desc), "defaultLanguage": "vi"},
                 "status": {"privacyStatus": "public"},
             },
         ).execute()

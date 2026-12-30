@@ -1,3 +1,12 @@
+
+KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
+
+def _kch_with_ai_disclosure(text):
+    s = "" if text is None else str(text)
+    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
+        return s
+    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+
 import os
 import sys
 import time
@@ -82,7 +91,7 @@ def get_or_create_playlist(yt, title, desc):
     created = yt.playlists().insert(
         part="snippet,status",
         body={
-            "snippet": {"title": title, "description": desc, "defaultLanguage": "vi"},
+            "snippet": {"title": title, "description": _kch_with_ai_disclosure(desc), "defaultLanguage": "vi"},
             "status": {"privacyStatus": "public"},
         },
     ).execute()

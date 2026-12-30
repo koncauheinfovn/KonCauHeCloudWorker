@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+
+KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
+
+def _kch_with_ai_disclosure(text):
+    s = "" if text is None else str(text)
+    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
+        return s
+    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+
 import os
 import re
 import json
@@ -224,7 +233,7 @@ def update_yt_video_snippet(yt, video_item: dict, new_title: str, new_desc: str,
     sn = video_item.get("snippet", {})
     body_sn = {
         "title": new_title,
-        "description": new_desc,
+        "description": _kch_with_ai_disclosure(new_desc),
         "categoryId": sn.get("categoryId", "22"),
     }
     if sn.get("tags"):
@@ -638,7 +647,7 @@ def standardize_professional_playlists(yt, channel_name: str):
                     print(f"  [STD-PL] [ERROR] Delete '{title}' failed: {e}")
         else:
             try:
-                yt.playlists().update(part="snippet", body={"id": pl_id, "snippet": {"title": target, "description": sn.get("description", "")}}).execute()
+                yt.playlists().update(part="snippet", body={"id": pl_id, "snippet": {"title": target, "description": _kch_with_ai_disclosure(sn.get("description"), "")}}).execute()
                 title_to_id[target] = pl_id
                 print(f"  [STD-PL] Renamed '{title}' -> '{target}' ({pl_id})")
             except Exception as e:
@@ -917,7 +926,7 @@ def process_facebook_page(page_name: str, page_id: str, token: str):
             print(f"    AFTER  (first 200): {new_desc[:200]!r}")
             r = requests.post(
                 f"{GRAPH_BASE}/{vid}",
-                data={"description": new_desc, "access_token": token},
+                data={"description": _kch_with_ai_disclosure(new_desc), "access_token": token},
                 timeout=30,
             )
             print(f"    HTTP {r.status_code}: {r.text[:300]}")

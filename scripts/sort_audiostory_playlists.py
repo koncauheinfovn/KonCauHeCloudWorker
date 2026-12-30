@@ -1,3 +1,12 @@
+
+KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
+
+def _kch_with_ai_disclosure(text):
+    s = "" if text is None else str(text)
+    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
+        return s
+    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+
 import json, os, re, sys, unicodedata
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -100,7 +109,7 @@ def fetch_channel_uploads(yt):
             vids[v["id"]] = {
                 "video_id": v["id"],
                 "title": sn.get("title", ""),
-                "description": sn.get("description", ""),
+                "description": _kch_with_ai_disclosure(sn.get("description"), ""),
                 "publishedAt": sn.get("publishedAt", ""),
                 "duration": parse_iso_duration(v.get("contentDetails", {}).get("duration", "")),
                 "privacy": v.get("status", {}).get("privacyStatus", ""),
@@ -199,7 +208,7 @@ def process_channel(label: str, token_json: str):
     else:
         created = yt.playlists().insert(
             part="snippet,status",
-            body={"snippet": {"title": TARGET_BOOK_TITLE, "description": TARGET_BOOK_TITLE}, "status": {"privacyStatus": "public"}},
+            body={"snippet": {"title": TARGET_BOOK_TITLE, "description": _kch_with_ai_disclosure(TARGET_BOOK_TITLE)}, "status": {"privacyStatus": "public"}},
         ).execute()
         target_pl_id = created["id"]
         target_pl_title = TARGET_BOOK_TITLE
