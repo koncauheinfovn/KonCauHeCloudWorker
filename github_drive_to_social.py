@@ -1621,8 +1621,13 @@ def main():
         tmp_dir = Path(tmp)
 
         # 1. YOUTUBE 16:9 (Độc lập từng kênh, Fail-Closed khi lỗi quota/API)
+        _max_yt_16x9_per_run = int(os.getenv("MAX_YT_16X9_PER_RUN", "4"))
+        _yt_16x9_uploaded_this_run = 0
         if pub_flags["yt_long"] and (_yt1_api_ok or _yt2_api_ok):
             for vf in yt_files:
+                if _yt_16x9_uploaded_this_run >= _max_yt_16x9_per_run:
+                    log.info("[QUOTA-PACING] Đạt giới hạn %d video YouTube 16:9/lượt, giữ lại các video còn lại cho lượt kế tiếp.", _max_yt_16x9_per_run)
+                    break
                 _vname = str(vf.get("name", ""))
                 if _kch_is_blocked_media(_vname):
                     log.info("[GUARD-SKIP] Bo qua tep khong hop le / da thu hoi: %s", _vname)
@@ -1711,7 +1716,7 @@ def main():
                             _kch_queue_pending_playlist(drive, "yt_ch1", vid, stem, title, desc)
                     except Exception as e:
                         log.warning("Lỗi đăng YouTube Kênh 1 (%s): %s", vf["name"], e)
-                        if "quotaExceeded" in str(e):
+                        if "quotaExceeded" in str(e) or "uploadLimitExceeded" in str(e):
                             _yt1_api_ok = False
                             log.warning("[QUOTA-LOCK CH1] Dừng upload Kênh 1 trong lượt này (tiếp tục Kênh 2/Facebook).")
 
@@ -1763,11 +1768,12 @@ def main():
                             _kch_queue_pending_playlist(drive, "yt_ch2", vid2, stem, title, desc)
                     except Exception as _yt2_up_err:
                         log.error("Lỗi đăng YouTube 16:9 [Giữa Đại Ngàn] (%s): %s", vf["name"], _yt2_up_err)
-                        if "quotaExceeded" in str(_yt2_up_err):
+                        if "quotaExceeded" in str(_yt2_up_err) or "uploadLimitExceeded" in str(_yt2_up_err):
                             _yt2_api_ok = False
                             log.warning("[QUOTA-LOCK CH2] Dừng upload Kênh 2 trong lượt này.")
 
                 if yt1_done and yt2_done:
+                    _yt_16x9_uploaded_this_run += 1
                     _kch_trash_drive_media(drive, vf["id"], stem, reason="all_yt_channels_done")
                     done_ids.add(vf["id"])
                     try:
@@ -1941,9 +1947,10 @@ def main():
                             log.info("ĐÃ ĐĂNG YOUTUBE SHORTS [Giữa Đại Ngàn]: %s -> %s", st2, short_url2)
                         uploaded_shorts += 1
                     except Exception as _se:
-                        if "quotaExceeded" in str(_se):
+                        if "quotaExceeded" in str(_se) or "uploadLimitExceeded" in str(_se):
                             _yt1_api_ok = False
-                            log.warning("YouTube Shorts chạm hạn mức ngày — tạm dừng.")
+                            _yt2_api_ok = False
+                            log.warning("YouTube Shorts chạm hạn mức ngày — tạm dừng và giữ nguyên tệp 9:16 trên Drive.")
                             break
                         log.error("Lỗi đăng YouTube Shorts (%s): %s", vf["name"], _se)
                     finally:
@@ -1951,7 +1958,15 @@ def main():
                             if _p.exists():
                                 _p.unlink(missing_ok=True)
 
+    _, _hist_final_9x16 = _kch_load_pub_hist(drive)
     for _def_fid, _def_stem in list(_KCH_DEFERRED_TRASH_9X16):
+        _shorts_pending = bool(pub_flags.get("yt_shorts")) and (
+            not _kch_is_dest_locked(_hist_final_9x16, "yt_shorts_ch1", _def_stem)
+            or not _kch_is_dest_locked(_hist_final_9x16, "yt_shorts_ch2", _def_stem)
+        )
+        if _shorts_pending and (not _yt1_api_ok or not _yt2_api_ok or shorts_today >= MAX_SHORTS_PER_DAY):
+            log.info("[KEEP DRIVE 9x16] Giữ lại %s trên Drive vì YouTube Shorts đang tạm dừng do quota/hạn mức ngày.", _def_stem)
+            continue
         _kch_trash_drive_media(drive, _def_fid, _def_stem, reason="fb_9x16_done")
     _KCH_DEFERRED_TRASH_9X16.clear()
     log.info("HOÀN TẤT ĐỒNG BỘ GITHUB ACTIONS -> YOUTUBE & FACEBOOK (V3 PER-DEST GUARD).")
