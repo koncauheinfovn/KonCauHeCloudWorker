@@ -214,6 +214,18 @@ def run_ffmpeg(cmd: list[str], label: str = "ffmpeg") -> None:
 
 def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
     """Locate and parse the matching RENDER_NOW JSON from Google Drive queue."""
+    locked_fid = os.environ.get("QUEUE_FILE_ID", "").strip()
+    if locked_fid:
+        try:
+            meta = drive.files().get(fileId=locked_fid, fields="id,name").execute()
+            raw = drive.files().get_media(fileId=locked_fid).execute()
+            data = json.loads(raw.decode("utf-8"))
+            if isinstance(data, dict):
+                qname = str(meta.get("name") or os.environ.get("QUEUE_FILE_NAME") or locked_fid)
+                print(f"[QUEUE] Loaded locked QUEUE_FILE_ID={locked_fid} ({qname})", flush=True)
+                return locked_fid, qname, data
+        except Exception as _qerr:
+            print(f"[QUEUE] WARN failed loading locked QUEUE_FILE_ID={locked_fid}: {_qerr}", flush=True)
     q = f"'{QUEUE_FOLDER_ID}' in parents and trashed=false and name contains '.json'"
     files = drive.files().list(
         q=q, orderBy="modifiedTime desc", pageSize=60, fields="files(id,name,modifiedTime)"
@@ -249,7 +261,7 @@ def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
 
     if not candidates:
         print(f"[IDLE] No ready RENDER_NOW JSON found in Drive queue (target_ky={target_ky}). Exiting cleanly.")
-    raise SystemExit(0)
+        raise SystemExit(0)
     candidates.sort(key=lambda x: x[0])
     _, fid, name, data = candidates[0]
     print(f"[QUEUE] Selected {name} (id={fid}, status={data.get('status')})", flush=True)
