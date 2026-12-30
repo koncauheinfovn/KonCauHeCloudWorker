@@ -155,12 +155,17 @@ def list_playlist_items(yt, playlist_id: str):
     items = []
     page_token = None
     while True:
-        resp = yt.playlistItems().list(
-            part="snippet,contentDetails",
-            playlistId=playlist_id,
-            maxResults=50,
-            pageToken=page_token,
-        ).execute()
+        try:
+            resp = yt.playlistItems().list(
+                part="snippet,contentDetails",
+                playlistId=playlist_id,
+                maxResults=50,
+                pageToken=page_token,
+            ).execute()
+        except Exception as _pl_err:
+            if "playlistNotFound" in str(_pl_err) or "404" in str(_pl_err):
+                break
+            raise
         items.extend(resp.get("items", []))
         page_token = resp.get("nextPageToken")
         if not page_token:
