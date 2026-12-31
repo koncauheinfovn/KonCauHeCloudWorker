@@ -1032,12 +1032,8 @@ def main() -> None:
     out_fb_folder = dry_run_folder if is_dry_run else FB_FOLDER_ID
     out_posts_folder = dry_run_folder if is_dry_run else POSTS_FOLDER_ID
     # [RECOVERY_V2 PRE-RENDER PREFLIGHT GATE]
-    from scripts.koncauhe_preflight_gate import validate_audiostory_44_bgm as _kch_preflight_fn
-    _pf_res = _kch_preflight_fn(job)
-    if isinstance(_pf_res, tuple):
-        _pf_ok, _pf_errs = _pf_res[0], _pf_res[1]
-    else:
-        _pf_ok, _pf_errs = bool(_pf_res), []
+    from koncauhe_preflight_gate import run_preflight_gate as _kch_run_preflight
+    _pf_ok, _pf_errs, _ = _kch_run_preflight(job, stage="pre_render")
     if not _pf_ok:
         raise RuntimeError("[PREFLIGHT-GATE HARD BLOCK] " + " | ".join(map(str, _pf_errs)))
     print("[PREFLIGHT-GATE PASS] Pre-render gate verified.", flush=True)
