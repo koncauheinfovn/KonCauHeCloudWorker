@@ -1014,10 +1014,33 @@ def main() -> None:
     parser.add_argument("--book-id", default="", help="Optional book ID")
     parser.add_argument("--ky", type=int, default=0, help="Target Ky number (0 = auto from queue)")
     parser.add_argument("--aspect", default="both", choices=("both", "16:9", "9:16"))
+    parser.add_argument("--dry-run", action="store_true", help="Isolate output to dry-run folder; never touch production folders or progress.json")
+    parser.add_argument("--dry-run-folder-id", default="", help="Google Drive folder ID for isolated dry-run output")
     args = parser.parse_args()
 
     drive = build_drive_service()
     q_fid, q_name, job = load_queue_job(drive, args.ky)
+    dry_run_folder = str(args.dry_run_folder_id or job.get("dry_run_output_folder_id") or "").strip()
+    is_dry_run = bool(args.dry_run or job.get("dry_run") or dry_run_folder)
+    if is_dry_run and not dry_run_folder:
+        raise RuntimeError("[DRY-RUN HARD BLOCK] dry_run=true requires explicit dry_run_output_folder_id.")
+    if is_dry_run:
+        job["auto_publish"] = False
+        job["allow_facebook_publish"] = False
+        print(f"[DRY-RUN ISOLATION] Output redirected -> {dry_run_folder} | auto_publish=FALSE | production folders untouched", flush=True)
+    out_yt_folder = dry_run_folder if is_dry_run else YT_FOLDER_ID
+    out_fb_folder = dry_run_folder if is_dry_run else FB_FOLDER_ID
+    out_posts_folder = dry_run_folder if is_dry_run else POSTS_FOLDER_ID
+    # [RECOVERY_V2 PRE-RENDER PREFLIGHT GATE]
+    from scripts.koncauhe_preflight_gate import validate_audiostory_44_bgm as _kch_preflight_fn
+    _pf_res = _kch_preflight_fn(job)
+    if isinstance(_pf_res, tuple):
+        _pf_ok, _pf_errs = _pf_res[0], _pf_res[1]
+    else:
+        _pf_ok, _pf_errs = bool(_pf_res), []
+    if not _pf_ok:
+        raise RuntimeError("[PREFLIGHT-GATE HARD BLOCK] " + " | ".join(map(str, _pf_errs)))
+    print("[PREFLIGHT-GATE PASS] Pre-render gate verified.", flush=True)
     ep = job.get("episode") if isinstance(job.get("episode"), dict) else {}
     target_ky = int(ep.get("number") or job.get("episode_number") or job.get("ky") or args.ky or 0)
     mode_str = str(job.get("mode") or job.get("content_type") or q_name).upper()
@@ -1042,10 +1065,10 @@ def main() -> None:
         post_16.write_text(yt_post, encoding="utf-8")
         post_9.write_text(fb_post, encoding="utf-8")
 
-        id_16 = drive_upload(drive, mp4_16, YT_FOLDER_ID, "video/mp4") if mp4_16 else ""
-        id_9 = drive_upload(drive, mp4_9, FB_FOLDER_ID, "video/mp4") if mp4_9 else ""
-        id_p16 = drive_upload(drive, post_16, POSTS_FOLDER_ID, "text/plain")
-        id_p9 = drive_upload(drive, post_9, POSTS_FOLDER_ID, "text/plain")
+        id_16 = drive_upload(drive, mp4_16, out_yt_folder, "video/mp4") if mp4_16 else ""
+        id_9 = drive_upload(drive, mp4_9, out_fb_folder, "video/mp4") if mp4_9 else ""
+        id_p16 = drive_upload(drive, post_16, out_posts_folder, "text/plain")
+        id_p9 = drive_upload(drive, post_9, out_posts_folder, "text/plain")
 
         if mp4_inst and mp4_inst.exists():
             ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
@@ -1062,8 +1085,12 @@ def main() -> None:
                 "#NhacKhongLoi #HoaTauTayNguyen #NhacCuTayNguyen #KONCAUHE #CentralHighlandsMusic #InstrumentalMusic",
                 encoding="utf-8",
             )
-            drive_upload(drive, mp4_inst, YT_FOLDER_ID, "video/mp4")
-            drive_upload(drive, inst_post, POSTS_FOLDER_ID, "text/plain")
+            drive_upload(drive, mp4_inst, out_yt_folder, "video/mp4")
+            drive_upload(drive, inst_post, out_posts_folder, "text/plain")
+
+    if is_dry_run:
+        print(f"DRY-RUN DONE Ky {target_ky}: folder={dry_run_folder} | 16x9={id_16} | 9x16={id_9} | post={id_p16},{id_p9}", flush=True)
+        return
 
     data_dir = ROOT_DIR / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
