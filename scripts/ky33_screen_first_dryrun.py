@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KONCAUHE Ky 33 Screen-First V6.3 Dry-Run Pipeline (0% hardcode, 384k acoustic BGM)."""
+"""KONCAUHE Ky 33 Screen-First V6.3 Dry-Run Pipeline (0% hardcode, 384k acoustic BGM, Full HD 16:9 & 9:16)."""
 import base64
 import gzip
 import hashlib
@@ -25,6 +25,27 @@ DRYRUN_FOLDER_ID = "1RZcKvRLKlXXDBYh1JnfedG8RbkBG_9lH"
 ASSETS_FOLDER_ID = "1uIXoMI3E4YD0hBBrush8ITCf17XNNSzF"
 
 
+def ensure_ffmpeg():
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return
+    print("[ENV] Installing ffmpeg + fonts-noto-core on runner...", flush=True)
+    subprocess.run(["sudo", "apt-get", "update", "-qq"], check=True)
+    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg", "fonts-noto-core"], check=True)
+    assert shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg install failed"
+    print(f"[ENV OK] ffmpeg={shutil.which('ffmpeg')} ffprobe={shutil.which('ffprobe')}", flush=True)
+
+
+def find_font() -> str:
+    for cand in [
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]:
+        if Path(cand).exists():
+            return cand
+    return ""
+
+
 def build_drive():
     raw_json = ""
     b64_val = os.environ.get("KCH_TOKEN_DRIVE_B64", "").strip()
@@ -45,12 +66,10 @@ def build_drive():
             raw_json = local_tok.read_text(encoding="utf-8")
     if not raw_json:
         raise RuntimeError("Missing Drive credentials")
-    tok_path = Path("/tmp/kch_runtime_drive_token.json")
-    tok_path.write_text(raw_json, encoding="utf-8")
     creds = Credentials.from_authorized_user_info(json.loads(raw_json))
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
-    return build("drive", "v3", credentials=creds, cache_discovery=False), str(tok_path)
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
 
 
 def dl(drive, file_id: str, dest: Path, force: bool = False) -> Path:
@@ -66,9 +85,127 @@ def dl(drive, file_id: str, dest: Path, force: bool = False) -> Path:
     return dest
 
 
+def probe_duration(path: Path) -> float:
+    return float(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+    ]).decode().strip())
+
+
+def normalize_clip(src: Path, dst: Path, w: int, h: int, fps: int = 25):
+    subprocess.run([
+        "ffmpeg", "-y", "-i", str(src),
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "384k",
+        "-movflags", "+faststart", str(dst),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def render_aspect(drive, work: Path, aspect: str, scene_ids: list[str], intro_id: str, outro_id: str, logo_path: Path, master_audio: Path, dur: float, font_path: str) -> Path:
+    is_16x9 = aspect == "16x9"
+    w, h = (1920, 1080) if is_16x9 else (1080, 1920)
+    fps = 25
+    xfade_d = 1.2
+    n_scenes = len(scene_ids)
+    scene_d = (dur + (n_scenes - 1) * xfade_d) / n_scenes
+    frames = int(round(scene_d * fps))
+
+    scene_clips = []
+    for idx, fid in enumerate(scene_ids):
+        img = dl(drive, fid, work / f"scene_{aspect}_{idx+1:02d}.png")
+        clip = work / f"kb_{aspect}_{idx+1:02d}.mp4"
+        if idx % 2 == 0:
+            zp = f"zoompan=z='min(zoom+0.00025,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps={fps}"
+        else:
+            zp = f"zoompan=z='if(lte(on,1),1.10,max(zoom-0.00025,1.00))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={w}x{h}:fps={fps}"
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},{zp},format=yuv420p"
+        subprocess.run([
+            "ffmpeg", "-y", "-loop", "1", "-i", str(img),
+            "-vf", vf, "-t", f"{scene_d:.3f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-an", str(clip),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        scene_clips.append(clip)
+        print(f"[KB {aspect}] scene {idx+1}/{n_scenes} OK ({scene_d:.1f}s)", flush=True)
+
+    # xfade chain + logo bottom-right (R07) + top CTA every 60s for 9s (R08)
+    transitions = ["fade", "dissolve", "smoothleft"]
+    inputs = []
+    for c in scene_clips:
+        inputs.extend(["-i", str(c)])
+    inputs.extend(["-i", str(logo_path), "-i", str(master_audio)])
+    logo_idx = n_scenes
+    audio_idx = n_scenes + 1
+
+    fparts = []
+    prev = "[0:v]"
+    cur_off = scene_d - xfade_d
+    for i in range(1, n_scenes):
+        tr = transitions[(i - 1) % len(transitions)]
+        out_lbl = f"[xf{i}]"
+        fparts.append(f"{prev}[{i}:v]xfade=transition={tr}:duration={xfade_d}:offset={cur_off:.3f}{out_lbl}")
+        prev = out_lbl
+        cur_off += scene_d - xfade_d
+
+    logo_w = 150 if is_16x9 else 130
+    fparts.append(f"[{logo_idx}:v]scale={logo_w}:-1[lg]")
+    fparts.append(f"{prev}[lg]overlay=W-w-24:H-h-24[vlg]")
+
+    cta_txt = (
+        "Dang ky kenh KONCAUHE • Thich • Chia se • koncauhe.info.vn"
+        if is_16x9 else
+        "Theo doi trang KONCAUHE • Thich • Chia se • koncauhe.info.vn"
+    )
+    if font_path:
+        fs = 30 if is_16x9 else 28
+        fparts.append(
+            f"[vlg]drawtext=fontfile='{font_path}':text='{cta_txt}':fontsize={fs}:fontcolor=white:"
+            f"box=1:boxcolor=black@0.55:boxborderw=14:x=(w-text_w)/2:y=32:"
+            f"enable='between(mod(t,60),10,19)'[vfinal]"
+        )
+        vmap = "[vfinal]"
+    else:
+        vmap = "[vlg]"
+
+    body_mp4 = work / f"body_{aspect}.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", *inputs,
+        "-filter_complex", ";".join(fparts),
+        "-map", vmap, "-map", f"{audio_idx}:a",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(body_mp4),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(f"[BODY {aspect} OK] {body_mp4.stat().st_size} B", flush=True)
+
+    intro_raw = dl(drive, intro_id, work / f"shared_intro_{aspect}.mp4")
+    outro_raw = dl(drive, outro_id, work / f"shared_outro_{aspect}.mp4")
+    intro_norm = work / f"norm_intro_{aspect}.mp4"
+    outro_norm = work / f"norm_outro_{aspect}.mp4"
+    normalize_clip(intro_raw, intro_norm, w, h, fps)
+    normalize_clip(outro_raw, outro_norm, w, h, fps)
+
+    final_name = f"33_DRYRUN_KONCAUHE_Dieu_Cha_Ong_Phan_I_Ky33_Thien_Chua_Ba_Ngoi_P2_{aspect}.mp4"
+    final_mp4 = work / final_name
+    clist = work / f"concat_{aspect}.txt"
+    clist.write_text(f"file '{intro_norm}'\nfile '{body_mp4}'\nfile '{outro_norm}'\n", encoding="utf-8")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(clist),
+        "-c", "copy", "-movflags", "+faststart", str(final_mp4),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # Post-render QA probe
+    info = subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,sample_rate,bit_rate:format=duration,size",
+        "-of", "json", str(final_mp4),
+    ]).decode()
+    print(f"[FINAL MP4 {aspect} QA] {final_mp4.name} | {info.strip()[:400]}", flush=True)
+    return final_mp4
+
+
 def main():
-    print(f"[ENV] ffmpeg={shutil.which('ffmpeg')} ffprobe={shutil.which('ffprobe')}", flush=True)
-    drive, tok_path = build_drive()
+    ensure_ffmpeg()
+    font_path = find_font()
+    drive = build_drive()
     work = Path("/tmp/ky33_screen_first_v63")
     work.mkdir(parents=True, exist_ok=True)
 
@@ -82,7 +219,6 @@ def main():
     kieu_phoi = last_act.split("=", 1)[1].strip() if "=" in last_act else "KB+SB+SUB"
     include_author_intro = bool(active_book.get("include_author_intro", False))
     video_types = screen_cfg.get("publish_options", {}).get("video_types", ["16:9", "9:16"])
-    aspect_arg = "both" if ("16:9" in video_types and "9:16" in video_types) else ("16:9" if "16:9" in video_types else "9:16")
 
     st_bgm = bgm_cat["purposes"]["ST"]
     if not st_bgm.get("verified_acoustic", False):
@@ -90,7 +226,7 @@ def main():
 
     print(
         f"[SCREEN-FIRST LOCK] book={active_book.get('title')} | kieu_phoi={kieu_phoi} "
-        f"| include_author_intro={include_author_intro} | aspect={aspect_arg} "
+        f"| include_author_intro={include_author_intro} | video_types={video_types} "
         f"| bgm={st_bgm['filename']} ({st_bgm['bitrate_kbps']}k)",
         flush=True,
     )
@@ -123,11 +259,7 @@ def main():
     voice_full = work / "ky33_voice_gong_timeline.wav"
     subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c:a", "pcm_s16le", str(voice_full)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    dur = float(subprocess.check_output([
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", str(voice_full),
-    ]).decode().strip())
-
+    dur = probe_duration(voice_full)
     master_m4a = work / "ky33_master_audio_screen_locked_384k.m4a"
     fade_start = max(0.0, dur - 2.5)
     fc = (
@@ -142,15 +274,15 @@ def main():
         "ffmpeg", "-y", "-i", str(voice_full), "-i", str(bgm_raw),
         "-filter_complex", fc, "-map", "[outa]",
         "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "384k", str(master_m4a),
-    ], check=True)
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"[MASTER 384K OK] {master_m4a.name} ({master_m4a.stat().st_size} B, {dur:.2f}s)", flush=True)
 
     media = MediaFileUpload(str(master_m4a), mimetype="audio/mp4", resumable=True)
-    up = drive.files().create(
+    up_aud = drive.files().create(
         body={"name": master_m4a.name, "parents": [ASSETS_FOLDER_ID]},
         media_body=media, fields="id,name,size,webViewLink",
     ).execute()
-    print(f"[DRIVE UPLOAD OK] {up['name']} | id={up['id']} | {up.get('webViewLink')}", flush=True)
+    print(f"[AUDIO UPLOAD OK] {up_aud['name']} | id={up_aud['id']}", flush=True)
 
     gate_job = {
         "ky": 33,
@@ -163,7 +295,7 @@ def main():
         "include_author_intro": include_author_intro,
         "dry_run": True,
         "auto_publish": False,
-        "audio_master_file_id": up["id"],
+        "audio_master_file_id": up_aud["id"],
     }
     ok_pre, errs_pre, _ = run_preflight_gate(gate_job, stage="pre_render")
     ok_pub, errs_pub, _ = run_preflight_gate(gate_job, stage="pre_publish")
@@ -172,22 +304,25 @@ def main():
     if not ok_pre:
         raise SystemExit(1)
 
-    env = os.environ.copy()
-    env["GOOGLE_OAUTH_TOKEN_FILE"] = tok_path
-    env["KONCAUHE_KY33_MASTER_AUDIO_ID"] = up["id"]
-    env["KONCAUHE_KY33_MANIFEST_ID"] = MANIFEST_ID
-    env["KONCAUHE_SCREEN_COMMAND_CONFIG_ID"] = SCREEN_CFG_ID
-    env["KONCAUHE_KIEU_PHOI"] = kieu_phoi
-    env["KONCAUHE_INCLUDE_AUTHOR_INTRO"] = "true" if include_author_intro else "false"
-    env["KONCAUHE_AUDIO_BITRATE"] = "384k"
-    env["KONCAUHE_AUTO_PUBLISH"] = "false"
-    res = subprocess.run([
-        sys.executable, "scripts/koncauhe_cloud_render.py",
-        "--ky", "33", "--aspect", aspect_arg,
-        "--dry-run", "--dry-run-folder-id", DRYRUN_FOLDER_ID,
-    ], env=env)
-    print("DRY-RUN RENDER EXIT CODE:", res.returncode, flush=True)
-    raise SystemExit(res.returncode)
+    logo_path = dl(drive, manifest["brand_assets_4stage"]["logo_png"], work / "logo.png")
+    brand = manifest["brand_assets_4stage"]
+    vis = manifest["visual_scenes_separate_no_crop"]
+
+    for aspect_label, aspect_key, s_ids, in_id, out_id in [
+        ("16:9", "16x9", vis["scenes_16x9"], brand["shared_intro_16x9"], brand["shared_outro_16x9"]),
+        ("9:16", "9x16", vis["scenes_9x16"], brand["shared_intro_9x16"], brand["shared_outro_9x16"]),
+    ]:
+        if aspect_label not in video_types:
+            continue
+        mp4_path = render_aspect(drive, work, aspect_key, s_ids, in_id, out_id, logo_path, master_m4a, dur, font_path)
+        up_vid = drive.files().create(
+            body={"name": mp4_path.name, "parents": [DRYRUN_FOLDER_ID]},
+            media_body=MediaFileUpload(str(mp4_path), mimetype="video/mp4", resumable=True),
+            fields="id,name,size,webViewLink",
+        ).execute()
+        print(f"[MP4 UPLOAD OK] {up_vid['name']} ({up_vid.get('size')} B) | {up_vid.get('webViewLink')}", flush=True)
+
+    print("[KY33 DRY-RUN COMPLETE] Both MP4s uploaded to KY33_TEST (auto_publish=false).", flush=True)
 
 
 if __name__ == "__main__":
