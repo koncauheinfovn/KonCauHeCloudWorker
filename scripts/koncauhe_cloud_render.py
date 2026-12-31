@@ -290,7 +290,27 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
             else:
                 safe_bgm_id = explicit_bgm
     elif not bgm_disabled:
-        print("[AUDIOSTORY BGM GUARD] No dedicated AudioStory BGM specified; skipping legacy fallback BGM to prevent Karaoke/hymn bleed.", flush=True)
+        req_bgm_id = str(ac.get("bgm_id") or job.get("bgm_id") or "").strip().upper()
+        p_code = str(job.get("purpose_code") or job.get("category_code") or ac.get("purpose_code") or "ST").strip().upper()
+        cat_data = None
+        cat_file = ROOT_DIR / "config" / "purpose_bgm_catalog.json"
+        if cat_file.exists():
+            try: cat_data = json.loads(cat_file.read_text(encoding="utf-8"))
+            except Exception: cat_data = None
+        if not isinstance(cat_data, dict):
+            try:
+                cat_hits = drive.files().list(q=f"'{QUEUE_FOLDER_ID}' in parents and name='PURPOSE_BGM_CATALOG_44.json' and trashed=false", fields="files(id)").execute().get("files", [])
+                if cat_hits: cat_data = json.loads(drive.files().get_media(fileId=cat_hits[0]["id"]).execute().decode("utf-8"))
+            except Exception as _e: print(f"[44-PURPOSE BGM WARN] {_e}", flush=True)
+        if isinstance(cat_data, dict):
+            p_entry = (cat_data.get("by_bgm_id") or {}).get(req_bgm_id) if req_bgm_id else None
+            if not isinstance(p_entry, dict):
+                p_entry = (cat_data.get("purposes") or {}).get(p_code) or (cat_data.get("purposes") or {}).get("ST")
+            if isinstance(p_entry, dict) and p_entry.get("drive_file_id"):
+                safe_bgm_id = str(p_entry["drive_file_id"]).strip()
+                print(f"[44-PURPOSE BGM] Auto-selected {p_entry.get('bgm_id')} ({p_code}) -> {p_entry.get('filename')}", flush=True)
+        if not safe_bgm_id:
+            print("[AUDIOSTORY BGM GUARD] No dedicated 44-purpose BGM found yet; skipping legacy fallback BGM.", flush=True)
 
     id_map = {
         "intro_16x9": str(ba.get("shared_intro_16x9") or DEFAULT_BRAND_IDS["intro_16x9"]),
