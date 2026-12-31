@@ -271,46 +271,19 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
     brand_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
 
-    bgm_disabled = bool(ac.get("disable_bgm") or ac.get("bgm_already_mixed") or job.get("bgm_already_mixed"))
-    explicit_bgm = str(ac.get("bgm_drive_id") or ac.get("bgm_file_id") or ba.get("bgm_file_id") or "").strip()
-    safe_bgm_id = ""
-    if explicit_bgm and not bgm_disabled:
-        if explicit_bgm == DEFAULT_BRAND_IDS["bgm"]:
-            print(f"[AUDIOSTORY BGM GUARD] Blocked legacy default hymn BGM id={explicit_bgm}", flush=True)
-        else:
-            bgm_name = ""
-            try:
-                meta = drive.files().get(fileId=explicit_bgm, fields="name").execute()
-                bgm_name = str(meta.get("name") or "")
-            except Exception:
-                bgm_name = ""
-            blocked_tokens = ("KARAOKE", "TONE_NAM", "TONE_NU", "TONE_GOC", "SONG_CA", "BINHCA", "LITURGY", "SFZ_")
-            if any(tok in bgm_name.upper() for tok in blocked_tokens):
-                print(f"[AUDIOSTORY BGM GUARD] Blocked Karaoke/legacy BGM '{bgm_name}' (id={explicit_bgm})", flush=True)
-            else:
-                safe_bgm_id = explicit_bgm
-    elif not bgm_disabled:
-        req_bgm_id = str(ac.get("bgm_id") or job.get("bgm_id") or "").strip().upper()
-        p_code = str(job.get("purpose_code") or job.get("category_code") or ac.get("purpose_code") or "ST").strip().upper()
-        cat_data = None
-        cat_file = ROOT_DIR / "config" / "purpose_bgm_catalog.json"
-        if cat_file.exists():
-            try: cat_data = json.loads(cat_file.read_text(encoding="utf-8"))
-            except Exception: cat_data = None
-        if not isinstance(cat_data, dict):
-            try:
-                cat_hits = drive.files().list(q=f"'{QUEUE_FOLDER_ID}' in parents and name='PURPOSE_BGM_CATALOG_44.json' and trashed=false", fields="files(id)").execute().get("files", [])
-                if cat_hits: cat_data = json.loads(drive.files().get_media(fileId=cat_hits[0]["id"]).execute().decode("utf-8"))
-            except Exception as _e: print(f"[44-PURPOSE BGM WARN] {_e}", flush=True)
-        if isinstance(cat_data, dict):
-            p_entry = (cat_data.get("by_bgm_id") or {}).get(req_bgm_id) if req_bgm_id else None
-            if not isinstance(p_entry, dict):
-                p_entry = (cat_data.get("purposes") or {}).get(p_code) or (cat_data.get("purposes") or {}).get("ST")
-            if isinstance(p_entry, dict) and p_entry.get("drive_file_id"):
-                safe_bgm_id = str(p_entry["drive_file_id"]).strip()
-                print(f"[44-PURPOSE BGM] Auto-selected {p_entry.get('bgm_id')} ({p_code}) -> {p_entry.get('filename')}", flush=True)
-        if not safe_bgm_id:
-            print("[AUDIOSTORY BGM GUARD] No dedicated 44-purpose BGM found yet; skipping legacy fallback BGM.", flush=True)
+    # [RECOVERY_V2 HARD GATE] Mandatory 44-Purpose BGM validation (zero BINHCA / zero clean_voice / zero guessing)
+    from koncauhe_preflight_gate import load_44_bgm_catalog, validate_audiostory_44_bgm
+    if bool(ac.get("disable_bgm")) and not bool(ac.get("bgm_already_mixed") or job.get("bgm_already_mixed")):
+        raise RuntimeError("[44-BGM HARD BLOCK] Cấm tắt BGM (disable_bgm) cho AudioStory.")
+    cat_file = ROOT_DIR / "config" / "purpose_bgm_catalog.json"
+    cat_data = load_44_bgm_catalog(cat_file)
+    ok_bgm, bgm_errs, p_entry = validate_audiostory_44_bgm(job, cat_data)
+    if not ok_bgm or not isinstance(p_entry, dict) or not p_entry.get("drive_file_id"):
+        raise RuntimeError("[44-BGM HARD BLOCK] " + " | ".join(bgm_errs or ["Thiếu mục BGM hợp lệ trong kho 44 BGM."]))
+    safe_bgm_id = str(p_entry["drive_file_id"]).strip()
+    if safe_bgm_id == DEFAULT_BRAND_IDS["bgm"]:
+        raise RuntimeError(f"[44-BGM HARD BLOCK] Cấm sử dụng BGM mặc định cũ id={safe_bgm_id}.")
+    print(f"[44-PURPOSE BGM VERIFIED] {p_entry.get('bgm_id')} ({p_entry.get('purpose_code')}) -> {p_entry.get('filename')}", flush=True)
 
     id_map = {
         "intro_16x9": str(ba.get("shared_intro_16x9") or DEFAULT_BRAND_IDS["intro_16x9"]),
@@ -335,7 +308,10 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
             dest = brand_dir / ext_map[k]
             if drive_download(drive, fid, dest):
                 out[k] = dest
-    print(f"[BRAND ASSETS] Loaded: {sorted(out.keys())}", flush=True)
+    bgm_path = out.get("bgm")
+    if not bgm_path or not bgm_path.exists() or bgm_path.stat().st_size < 10000:
+        raise RuntimeError("[44-BGM HARD BLOCK] Không tải được tệp BGM thực từ Google Drive hoặc tệp bị rỗng.")
+    print(f"[BRAND ASSETS] Loaded: {sorted(out.keys())} (bgm_bytes={bgm_path.stat().st_size})", flush=True)
     return out
 
 
@@ -373,10 +349,20 @@ def extract_dual_posts(job: dict, fallback_title: str) -> tuple[str, str]:
     sp = job.get("social_posts") if isinstance(job.get("social_posts"), dict) else {}
     yt = _flatten(job.get("youtube_post")) or _flatten(sp.get("youtube_16x9")) or _flatten(sp.get("youtube")) or _flatten(sp.get("youtube_post"))
     fb = _flatten(job.get("facebook_post")) or _flatten(sp.get("facebook_9x16")) or _flatten(sp.get("facebook")) or _flatten(sp.get("facebook_post"))
-    if not yt:
-        yt = f"{sanitize_display_title(fallback_title)}\n\nSản xuất bởi KONCAUHE.INFO.VN."
-    if not fb:
-        fb = yt
+    if not yt or not fb:
+        raise RuntimeError("[POST-7-PART HARD BLOCK] Thiếu bài đăng YouTube hoặc Facebook trong JSON (cấm dùng fallback 2 dòng).")
+    from post_validator import validate_post_7_parts
+    exp_ky = job.get("ky") or job.get("episode_number")
+    try:
+        exp_ky = int(exp_ky) if exp_ky is not None else None
+    except Exception:
+        exp_ky = None
+    book_t = str(job.get("book_title") or job.get("series_title") or "").strip()
+    is_series = bool(job.get("is_series", True))
+    ok_yt, err_yt = validate_post_7_parts(yt, platform="youtube", expected_ky=exp_ky, book_title=book_t, require_next_ky=is_series)
+    ok_fb, err_fb = validate_post_7_parts(fb, platform="facebook", expected_ky=exp_ky, book_title=book_t, require_next_ky=is_series)
+    if not (ok_yt and ok_fb):
+        raise RuntimeError("[POST-7-PART HARD BLOCK] " + " | ".join(err_yt + err_fb))
     return yt, fb
 
 

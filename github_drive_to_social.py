@@ -2096,5 +2096,29 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
 # <<< KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_END <<<
 
 
+
+def _kch_recovery_v2_pre_publish_gate() -> None:
+    """Hard pre-publish gate: block ALL social publishing if EMERGENCY_STOP or SSOT lock is active."""
+    if os.getenv("KCH_AUTO_PUBLISH", "0").strip().lower() in ("0", "false", "no", "off"):
+        if os.getenv("KCH_RECOVERY_V2_ENFORCE_LOCK", "1").strip() == "1":
+            raise SystemExit("[PRE_PUBLISH_GATE_BLOCKED] KCH_AUTO_PUBLISH=false (cấm đăng MXH theo Recovery V2).")
+    try:
+        creds = load_creds("token_drive_sheets.json", "GOOGLE_DRIVE_TOKEN_JSON")
+        drv = build("drive", "v3", credentials=creds, cache_discovery=False)
+        q_stop = f"'{DEFAULT_QUEUE_FOLDER_ID}' in parents and name='EMERGENCY_STOP_ALL_RENDER_AND_PUBLISH.json' and trashed=false"
+        if drv.files().list(q=q_stop, fields="files(id)", pageSize=1).execute().get("files"):
+            raise SystemExit("[PRE_PUBLISH_GATE_BLOCKED] Phát hiện EMERGENCY_STOP_ALL_RENDER_AND_PUBLISH.json trên Drive. DỪNG ĐĂNG MXH.")
+        q_ssot = f"'{DEFAULT_QUEUE_FOLDER_ID}' in parents and name='KONCAUHE_PIPELINE_SSOT.json' and trashed=false"
+        hits = drv.files().list(q=q_ssot, fields="files(id)", pageSize=1).execute().get("files", [])
+        if hits:
+            raw_ssot = json.loads(drv.files().get_media(fileId=hits[0]["id"]).execute().decode("utf-8"))
+            if (raw_ssot.get("recovery_v2_lock") or {}).get("auto_publish_allowed") is False:
+                raise SystemExit("[PRE_PUBLISH_GATE_BLOCKED] KONCAUHE_PIPELINE_SSOT.json đang khóa auto_publish_allowed=false. DỪNG ĐĂNG MXH.")
+    except SystemExit:
+        raise
+    except Exception as _ge:
+        raise SystemExit(f"[PRE_PUBLISH_GATE_BLOCKED] Không xác minh được khóa an toàn trước khi đăng: {_ge}")
+
 if __name__ == "__main__":
+    _kch_recovery_v2_pre_publish_gate()
     main()
