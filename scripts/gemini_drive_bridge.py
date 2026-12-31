@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KONCAUHE Cloud Bridge: Google Drive <-> GitHub Actions (Zero-Terminal Auto Ops)."""
+"""KONCAUHE Cloud Bridge V2: Google Drive <-> GitHub Actions (Zero-Terminal Auto Ops)."""
 import base64
 import io
 import json
@@ -61,7 +61,12 @@ def build_drive():
 
 def find_file(drive, name: str) -> str | None:
     q = f"'{QUEUE_FOLDER_ID}' in parents and trashed=false and name='{name}'"
-    files = drive.files().list(q=q, fields="files(id,name)", pageSize=5).execute().get("files", [])
+    files = (
+        drive.files()
+        .list(q=q, orderBy="modifiedTime desc", fields="files(id,name,modifiedTime)", pageSize=5)
+        .execute()
+        .get("files", [])
+    )
     return files[0]["id"] if files else None
 
 
@@ -82,8 +87,21 @@ def upsert_drive_json(drive, name: str, data: dict) -> str:
     return created["id"]
 
 
+def get_failed_log_tail(rid: str | int, tail_n: int = 80) -> str:
+    rc, out, err = exec_cmd(["gh", "run", "view", str(rid), "-R", REPO, "--log-failed"])
+    if rc == 0 and out.strip():
+        return "\n".join(out.splitlines()[-tail_n:])
+    jrc, jout, _ = exec_cmd(["gh", "api", f"repos/{REPO}/actions/runs/{rid}/jobs", "--jq", ".jobs[0].id"])
+    jid = jout.strip()
+    if jrc == 0 and jid.isdigit():
+        _, lout, lerr = exec_cmd(["gh", "api", f"repos/{REPO}/actions/jobs/{jid}/logs"])
+        combined = lout or lerr
+        return "\n".join(combined.splitlines()[-tail_n:])
+    return "\n".join((err or "").splitlines()[-tail_n:])
+
+
 def collect_monitor_snapshot() -> dict:
-    rc, out, err = exec_cmd([
+    rc, out, _ = exec_cmd([
         "gh", "api", f"repos/{REPO}/actions/runs?per_page=10",
         "--jq", ".workflow_runs | map({id, run_number, name, status, conclusion, event, created_at, updated_at, html_url})"
     ])
@@ -98,18 +116,12 @@ def collect_monitor_snapshot() -> dict:
     for r in runs:
         if r.get("conclusion") == "failure" and len(failed_logs) < 2:
             rid = r["id"]
-            jrc, jout, _ = exec_cmd(["gh", "api", f"repos/{REPO}/actions/runs/{rid}/jobs", "--jq", ".jobs[0].id"])
-            jid = jout.strip()
-            tail_txt = ""
-            if jrc == 0 and jid.isdigit():
-                _, lout, _ = exec_cmd(["gh", "api", f"repos/{REPO}/actions/jobs/{jid}/logs"])
-                tail_txt = "\n".join(lout.splitlines()[-80:])
             failed_logs.append({
                 "run_id": rid,
                 "workflow": r.get("name"),
                 "updated_at": r.get("updated_at"),
                 "html_url": r.get("html_url"),
-                "log_tail": tail_txt,
+                "log_tail": get_failed_log_tail(rid, 80),
             })
 
     return {
@@ -164,11 +176,14 @@ def process_inbox(drive) -> dict:
                     src = p.read_text(encoding="utf-8")
                     find_s = str(act["find"])
                     repl_s = str(act["replace"])
-                    if find_s not in src:
+                    if find_s in src:
+                        p.write_text(src.replace(find_s, repl_s, 1), encoding="utf-8")
+                        modified_files.append(str(p))
+                        outputs.append({"idx": idx, "type": atype, "path": str(p), "ok": True, "mode": "replace"})
+                    elif repl_s in src:
+                        outputs.append({"idx": idx, "type": atype, "path": str(p), "ok": True, "mode": "already_applied"})
+                    else:
                         raise ValueError(f"Pattern not found in {p}")
-                    p.write_text(src.replace(find_s, repl_s, 1), encoding="utf-8")
-                    modified_files.append(str(p))
-                    outputs.append({"idx": idx, "type": atype, "path": str(p), "ok": True, "mode": "replace"})
 
             elif atype == "dispatch_workflow":
                 wf = str(act["workflow"])
@@ -180,15 +195,34 @@ def process_inbox(drive) -> dict:
                 if rc != 0:
                     overall_ok = False
 
+            elif atype == "cancel_run":
+                rid = str(act["run_id"])
+                rc, out, err = exec_cmd(["gh", "run", "cancel", rid, "-R", REPO])
+                outputs.append({"idx": idx, "type": atype, "run_id": rid, "ok": rc == 0, "stdout": out, "stderr": err})
+                if rc != 0:
+                    overall_ok = False
+
+            elif atype == "run_script":
+                script_path = str(act["path"]).strip()
+                if not (script_path.startswith("scripts/") and script_path.endswith(".py") and ".." not in script_path):
+                    raise ValueError(f"Disallowed script path: {script_path}")
+                args = [str(a) for a in (act.get("args") or [])]
+                rc, out, err = exec_cmd([sys.executable, script_path, *args])
+                outputs.append({
+                    "idx": idx,
+                    "type": atype,
+                    "path": script_path,
+                    "ok": rc == 0,
+                    "stdout_tail": "\n".join(out.splitlines()[-60:]),
+                    "stderr_tail": "\n".join(err.splitlines()[-40:]),
+                })
+                if rc != 0:
+                    overall_ok = False
+
             elif atype == "fetch_job_log":
                 rid = str(act["run_id"])
                 tail_n = int(act.get("tail", 100))
-                jrc, jout, _ = exec_cmd(["gh", "api", f"repos/{REPO}/actions/runs/{rid}/jobs", "--jq", ".jobs[0].id"])
-                jid = jout.strip()
-                if jrc != 0 or not jid.isdigit():
-                    raise RuntimeError(f"Job ID not found for run {rid}")
-                _, lout, _ = exec_cmd(["gh", "api", f"repos/{REPO}/actions/jobs/{jid}/logs"])
-                outputs.append({"idx": idx, "type": atype, "run_id": rid, "ok": True, "log_tail": "\n".join(lout.splitlines()[-tail_n:])})
+                outputs.append({"idx": idx, "type": atype, "run_id": rid, "ok": True, "log_tail": get_failed_log_tail(rid, tail_n)})
 
             else:
                 outputs.append({"idx": idx, "type": atype, "ok": False, "error": f"Unknown action type: {atype}"})
@@ -199,7 +233,8 @@ def process_inbox(drive) -> dict:
 
     commit_sha = ""
     if modified_files:
-        py_files = [f for f in set(modified_files) if f.endswith(".py")]
+        unique_files = sorted(set(modified_files))
+        py_files = [f for f in unique_files if f.endswith(".py")]
         compile_ok = True
         for pf in py_files:
             crc, _, cerr = exec_cmd([sys.executable, "-m", "py_compile", pf])
@@ -210,17 +245,23 @@ def process_inbox(drive) -> dict:
         if compile_ok:
             exec_cmd(["git", "config", "user.name", "koncauhe-cloud-bridge"])
             exec_cmd(["git", "config", "user.email", "bot@koncauhe.info.vn"])
-            exec_cmd(["git", "add", "-A"])
-            msg = str(inbox.get("commit_message") or f"chore(cloud-bridge): apply {cmd_id}")
-            crc, cout, cerr = exec_cmd(["git", "commit", "-m", msg])
-            if crc == 0:
-                prc, pout, perr = exec_cmd(["git", "push", "origin", "HEAD:main"])
-                if prc == 0:
-                    _, sha_out, _ = exec_cmd(["git", "rev-parse", "--short", "HEAD"])
-                    commit_sha = sha_out.strip()
+            exec_cmd(["git", "add", "-f", "--", *unique_files])
+            drc, _, _ = exec_cmd(["git", "diff", "--cached", "--quiet"])
+            if drc != 0:
+                msg = str(inbox.get("commit_message") or f"chore(cloud-bridge): apply {cmd_id}")
+                crc, _, cerr = exec_cmd(["git", "commit", "-m", msg])
+                if crc == 0:
+                    exec_cmd(["git", "pull", "--rebase", "origin", "main"])
+                    prc, _, perr = exec_cmd(["git", "push", "origin", "HEAD:main"])
+                    if prc == 0:
+                        _, sha_out, _ = exec_cmd(["git", "rev-parse", "--short", "HEAD"])
+                        commit_sha = sha_out.strip()
+                    else:
+                        overall_ok = False
+                        outputs.append({"type": "git_push", "ok": False, "stderr": perr})
                 else:
                     overall_ok = False
-                    outputs.append({"type": "git_push", "ok": False, "stderr": perr})
+                    outputs.append({"type": "git_commit", "ok": False, "stderr": cerr})
         else:
             exec_cmd(["git", "checkout", "--", "."])
 
