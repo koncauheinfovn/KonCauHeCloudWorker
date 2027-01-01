@@ -2095,6 +2095,129 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
         return items
 # <<< KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_END <<<
 
+# >>> KONCAUHE_PLAYLIST_STRICT_LOCK_V2_START >>>
+_KCH_STRICT_PLAYLIST_IDS = {
+    "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)": ["PLZ7KsLwdktwE", "PLSJ3IQ5G5dPM"],
+    "Hòa Tấu Nhạc Cụ Tây Nguyên": ["PLWHyb11x5dLY", "PLX2g0jAyvt8o"],
+    "Karaoke Thánh Ca K'Ho — KONCAUHE": ["PLBtGQy0QLOdA"],
+    "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)": ["PLDwgD34rK1vE", "PLMgmkVZriCdM"],
+    "Suy Niệm Lời Chúa & Hạnh Các Thánh": ["PLMmM7hOLIQOc", "PLX2fKZT1u9cE"],
+    "Chuyên Đề Văn Hóa & Thần Học Kòn Cau": ["PLHNmAEQKrzdI", "PLWDQqJXSx-m8"],
+    "Podcast & Bình Luận Văn Hóa Tây Nguyên": ["PLHw0UKeftsbw"],
+}
+
+_KCH_STRICT_PLAYLIST_ALIASES = {
+    "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)": [
+        "dieu cha ong khong the ngo toi phan i kien toan niem tin",
+        "dieu cha ong khong the ngo toi",
+        "tieu thuyet dieu cha ong khong the ngo toi",
+    ],
+    "Hòa Tấu Nhạc Cụ Tây Nguyên": [
+        "hoa tau nhac cu tay nguyen",
+        "hoa tau nhac cu tay nguyen khong loi koncauhe",
+        "hoa tau nhac cu tay nguyen khong loi",
+    ],
+    "Karaoke Thánh Ca K'Ho — KONCAUHE": [
+        "karaoke thanh ca k ho koncauhe",
+        "karaoke thanh ca k ho",
+        "karaoke thanh ca kho",
+    ],
+    "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)": [
+        "truyen co k ho ma sre jonau yau k ho",
+        "truyen co k ho",
+        "jonau yau k ho",
+    ],
+    "Suy Niệm Lời Chúa & Hạnh Các Thánh": [
+        "suy niem loi chua hanh cac thanh",
+        "suy niem loi chua va hanh cac thanh",
+    ],
+    "Chuyên Đề Văn Hóa & Thần Học Kòn Cau": [
+        "chuyen de van hoa than hoc kon cau",
+        "chuyen de van hoa va than hoc kon cau",
+    ],
+    "Podcast & Bình Luận Văn Hóa Tây Nguyên": [
+        "podcast binh luan van hoa tay nguyen",
+        "podcast va binh luan van hoa tay nguyen",
+    ],
+}
+
+def _kch_strict_route_playlist_title(stem: str, title: str = "", desc: str = "") -> str:
+    raw = f"{stem} {title} {desc}"
+    nk = _kch_norm_key(raw)
+    nk_st = _kch_norm_key(f"{stem} {title}")
+    if _kch_is_instrumental_item(stem, title, desc):
+        return "Hòa Tấu Nhạc Cụ Tây Nguyên"
+    if any(k in nk_st for k in ("karaoke", "jongro", "jong ro", "thanh ca", "tone goc", "tone nam", "tone nu", "song ca", "ai la anh em toi", "ai muon theo ta", "tap3 bai", "tap4 bai")):
+        return "Karaoke Thánh Ca K'Ho — KONCAUHE"
+    if any(k in nk_st for k in ("yalyau", "truyen co", "jonau yau", "huyen thoai", "dournes", "huy trong")):
+        return "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)"
+    if any(k in nk_st for k in ("suy niem", "hanh cac thanh", "thanh gioan", "cassaigne", "le kinh", "giang le", "giam muc")):
+        return "Suy Niệm Lời Chúa & Hạnh Các Thánh"
+    if any(k in nk_st for k in ("podcast", "binh luan")):
+        return "Podcast & Bình Luận Văn Hóa Tây Nguyên"
+    if any(k in nk for k in ("dieu cha ong", "kien toan niem tin", "tieu thuyet", "book01", "book 01", "k kong", "dam bo", "audiostory", "ke chuyen am thanh")) or re.search(r"\bky\s*\d+\b", nk_st) or re.search(r"\bky\d+\b", nk_st):
+        if not any(k in nk_st for k in ("phan ii", "book02", "book 02")):
+            return "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)"
+    return "Chuyên Đề Văn Hóa & Thần Học Kòn Cau"
+
+if "_kch_extract_book_name" in globals() and "_orig_extract_book_strict_v2" not in globals():
+    _orig_extract_book_strict_v2 = _kch_extract_book_name
+    def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
+        return _kch_strict_route_playlist_title(stem, title, desc)
+
+if "ensure_book_playlist" in globals() and "_orig_ensure_book_playlist_strict_v2" not in globals():
+    _orig_ensure_book_playlist_strict_v2 = ensure_book_playlist
+    def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: dict | None = None) -> tuple[str, str]:
+        pl_title = _kch_strict_route_playlist_title(stem, title, desc)
+        all_pls = []
+        page_token = None
+        for _ in range(10):
+            resp = yt.playlists().list(part="snippet,contentDetails", mine=True, maxResults=50, pageToken=page_token).execute()
+            all_pls.extend(resp.get("items", []))
+            page_token = resp.get("nextPageToken")
+            if not page_token:
+                break
+        known_ids = set(_KCH_STRICT_PLAYLIST_IDS.get(pl_title, []))
+        for it in all_pls:
+            if it.get("id") in known_ids:
+                return it["id"], (it.get("snippet", {}).get("title") or pl_title)
+        aliases = set(_KCH_STRICT_PLAYLIST_ALIASES.get(pl_title, [])) | {_kch_norm_key(pl_title)}
+        best = None
+        best_cnt = -1
+        for it in all_pls:
+            t = it.get("snippet", {}).get("title", "")
+            nt = _kch_norm_key(t)
+            cnt = int((it.get("contentDetails") or {}).get("itemCount", 0) or 0)
+            if nt in aliases or any(a and (a in nt or nt in a) for a in aliases if len(a) >= 12):
+                if cnt > best_cnt:
+                    best = (it["id"], t)
+                    best_cnt = cnt
+        if best:
+            return best
+        return _orig_ensure_book_playlist_strict_v2(yt, stem, title, desc, cache=cache)
+
+def _kch_fix_ky33_playlist_placement() -> None:
+    """Move Ky 33 out of accidental KONCAUHE playlist into canonical Book 1 playlist on both channels."""
+    targets = [
+        ("token_youtube.json", "YOUTUBE_TOKEN_JSON", "_lsfdcFh9iQ", "PLZ7KsLwdktwE", "PLJR4HlnvaEOA"),
+        ("token_youtube_ch2.json", "YOUTUBE_TOKEN_2_JSON", "-gs3-Q1WwVI", "PLSJ3IQ5G5dPM", "PLXv2tEYDwUZs"),
+    ]
+    for tok_file, env_key, vid, right_pl, wrong_pl in targets:
+        try:
+            if not os.getenv(env_key) and not os.path.exists(tok_file):
+                continue
+            creds = load_creds(tok_file, env_key)
+            yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
+            add_to_playlist(yt, right_pl, vid)
+            log.info("[PLAYLIST-FIX] Đã gắn %s vào danh sách chuẩn %s", vid, right_pl)
+            items = yt.playlistItems().list(part="id,snippet", playlistId=wrong_pl, videoId=vid, maxResults=10).execute().get("items", [])
+            for it in items:
+                yt.playlistItems().delete(id=it["id"]).execute()
+                log.info("[PLAYLIST-FIX] Đã gỡ %s khỏi danh sách sai %s", vid, wrong_pl)
+        except Exception as _pe:
+            log.warning("[PLAYLIST-FIX] Bỏ qua %s (%s): %s", vid, env_key, _pe)
+# <<< KONCAUHE_PLAYLIST_STRICT_LOCK_V2_END <<<
+
 
 
 def _kch_recovery_v2_pre_publish_gate() -> None:
@@ -2123,4 +2246,5 @@ def _kch_recovery_v2_pre_publish_gate() -> None:
 
 if __name__ == "__main__":
     _kch_recovery_v2_pre_publish_gate()
+    _kch_fix_ky33_playlist_placement()
     main()
