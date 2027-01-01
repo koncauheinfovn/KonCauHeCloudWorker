@@ -2105,10 +2105,10 @@ def _kch_recovery_v2_pre_publish_gate() -> None:
     try:
         creds = load_creds("token_drive_sheets.json", "GOOGLE_DRIVE_TOKEN_JSON")
         drv = build("drive", "v3", credentials=creds, cache_discovery=False)
-        q_stop = f"'{DEFAULT_QUEUE_FOLDER_ID}' in parents and name='EMERGENCY_STOP_ALL_RENDER_AND_PUBLISH.json' and trashed=false"
+        q_stop = f"'{_KCH_QUEUE_FOLDER_ID}' in parents and name='EMERGENCY_STOP_ALL_RENDER_AND_PUBLISH.json' and trashed=false"
         if drv.files().list(q=q_stop, fields="files(id)", pageSize=1).execute().get("files"):
             raise SystemExit("[PRE_PUBLISH_GATE_BLOCKED] Phát hiện EMERGENCY_STOP_ALL_RENDER_AND_PUBLISH.json trên Drive. DỪNG ĐĂNG MXH.")
-        q_ssot = f"'{DEFAULT_QUEUE_FOLDER_ID}' in parents and name='KONCAUHE_PIPELINE_SSOT.json' and trashed=false"
+        q_ssot = f"'{_KCH_QUEUE_FOLDER_ID}' in parents and name='KONCAUHE_PIPELINE_SSOT.json' and trashed=false"
         hits = drv.files().list(q=q_ssot, fields="files(id)", pageSize=1).execute().get("files", [])
         if hits:
             raw_ssot = json.loads(drv.files().get_media(fileId=hits[0]["id"]).execute().decode("utf-8"))
