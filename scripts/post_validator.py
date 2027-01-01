@@ -98,7 +98,7 @@ def validate_post_7_parts(
     # 4. GIỚI THIỆU KỲ KẾ TIẾP
     if require_next_ky and expected_ky is not None:
         next_ky = expected_ky + 1
-        if not re.search(rf"(?:đón\s*(?:nghe|chờ|xem).*?kỳ\s*0?{next_ky}\b|kỳ\s*0?{next_ky}\s*[:\-])", raw, flags=re.I | re.S):
+        if not re.search(rf"(?:(?:đón\s*(?:nghe|chờ|xem)|kỳ\s*tới|kỳ\s*kế\s*tiếp|kỳ\s*tiếp\s*theo).*?kỳ\s*0?{next_ky}\b|kỳ\s*0?{next_ky}\s*[:\-—–])", raw, flags=re.I | re.S):
             errors.append(f"[{platform}] Phần 4 thiếu lời giới thiệu Kỳ kế tiếp (Kỳ {next_ky}).")
 
     # 5. CTA & HỆ THỐNG KÊNH PHÁT CHÍNH THỨC
