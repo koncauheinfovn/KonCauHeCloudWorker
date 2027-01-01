@@ -2103,6 +2103,8 @@ def _kch_recovery_v2_pre_publish_gate() -> None:
         if os.getenv("KCH_RECOVERY_V2_ENFORCE_LOCK", "1").strip() == "1":
             raise SystemExit("[PRE_PUBLISH_GATE_BLOCKED] KCH_AUTO_PUBLISH=false (cấm đăng MXH theo Recovery V2).")
     try:
+        if not os.getenv("GOOGLE_DRIVE_TOKEN_JSON") and os.getenv("GDRIVE_TOKEN_JSON"):
+            os.environ["GOOGLE_DRIVE_TOKEN_JSON"] = os.environ["GDRIVE_TOKEN_JSON"]
         creds = load_creds("token_drive_sheets.json", "GOOGLE_DRIVE_TOKEN_JSON")
         drv = build("drive", "v3", credentials=creds, cache_discovery=False)
         q_stop = f"'{_KCH_QUEUE_FOLDER_ID}' in parents and name='EMERGENCY_STOP_ALL_RENDER_AND_PUBLISH.json' and trashed=false"
