@@ -620,6 +620,22 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
             master_audio_path = cand
             if info.get("duration", 0.0) > 1.0:
                 master_dur = info["duration"]
+    if master_audio_path is None:
+        _am = job.get("audio_master") if isinstance(job.get("audio_master"), dict) else {}
+        _chunks = _am.get("chunk_part_drive_ids") or []
+        if isinstance(_chunks, list) and _chunks:
+            cand = scene_dir / "master_audio_reassembled.m4a"
+            with open(cand, "wb") as _out_f:
+                for _ci, _cid in enumerate(_chunks, 1):
+                    _cp = scene_dir / f"master_chunk_{_ci:02d}.bin"
+                    if not drive_download(drive, str(_cid), _cp, min_bytes=1000):
+                        raise RuntimeError(f"[CHUNK_DOWNLOAD_FAILED] part {_ci} ({_cid})")
+                    _out_f.write(_cp.read_bytes())
+            info = validate_audio_quality(cand, min_duration_sec=1.5)
+            master_audio_path = cand
+            if info.get("duration", 0.0) > 1.0:
+                master_dur = info["duration"]
+            print(f"[HANDOVER_V3_AUDIO] Reassembled {len(_chunks)} chunks -> {cand.name} ({master_dur:.2f}s)", flush=True)
 
     weights = [max(20, len(str(s.get("text") or s.get("narration") or ""))) for s in scenes]
     total_w = sum(weights) or len(scenes)
@@ -1020,6 +1036,70 @@ def main() -> None:
 
     drive = build_drive_service()
     q_fid, q_name, job = load_queue_job(drive, args.ky)
+    if "HANDOVER_V3" in str(job.get("schema_version") or "").upper() or isinstance(job.get("four_stage_structure"), dict):
+        import re as _re
+        _ct = str(job.get("content_type") or job.get("mode") or "AUDIOSTORY").upper()
+        if not job.get("ky") and not job.get("episode_number"):
+            _m = _re.search(r"(\d+)", str(job.get("episode_code") or q_name or ""))
+            if _m:
+                job["ky"] = int(_m.group(1))
+                job["episode_number"] = int(_m.group(1))
+        if not job.get("title") and job.get("episode_title"):
+            job["title"] = str(job.get("episode_title"))
+        _ac = job.setdefault("audio_config", {})
+        if "KARAOKE" not in _ct:
+            _pc = str(_ac.get("purpose_code") or job.get("purpose_code") or "ST").strip()
+            _bi = str(_ac.get("bgm_id") or job.get("bgm_id") or "KCH-BGM-01-ST").strip()
+            job.setdefault("purpose_code", _pc)
+            job.setdefault("bgm_id", _bi)
+            _ac.setdefault("purpose_code", _pc)
+            _ac.setdefault("bgm_id", _bi)
+        _sp = job.setdefault("social_posts", {})
+        if isinstance(_sp, dict):
+            _yt = _sp.get("youtube_16x9") if isinstance(_sp.get("youtube_16x9"), dict) else {}
+            if _yt and not _sp.get("youtube_post"):
+                _yt_txt = (str(_yt.get("title") or "").strip() + "\n\n" + str(_yt.get("description") or "").strip()).strip()
+                _sp["youtube_post"] = _yt_txt
+                _sp.setdefault("youtube_description", _yt_txt)
+            _fb = _sp.get("facebook_9x16") if isinstance(_sp.get("facebook_9x16"), dict) else {}
+            if _fb and not _sp.get("facebook_post"):
+                _fb_txt = str(_fb.get("post_text") or "").strip()
+                _sp["facebook_post"] = _fb_txt
+                _sp.setdefault("facebook_description", _fb_txt)
+        _fss = job.get("four_stage_structure") if isinstance(job.get("four_stage_structure"), dict) else {}
+        _body = _fss.get("stage_c_body") if isinstance(_fss.get("stage_c_body"), dict) else {}
+        _v3_scenes = _body.get("scenes") if isinstance(_body.get("scenes"), list) else []
+        if _v3_scenes and not job.get("scenes"):
+            _norm_scenes, _img16, _img9, _durs = [], [], [], []
+            for _sc in _v3_scenes:
+                if not isinstance(_sc, dict):
+                    continue
+                _ns = dict(_sc)
+                _id16 = _sc.get("image_16x9_drive_id") or _sc.get("image_16_9_drive_id") or ""
+                _id9 = _sc.get("image_9x16_drive_id") or _sc.get("image_9_16_drive_id") or ""
+                if _id16:
+                    _ns["image_16x9_drive_id"] = _id16
+                    _img16.append(_id16)
+                if _id9:
+                    _ns["image_9x16_drive_id"] = _id9
+                    _img9.append(_id9)
+                if _sc.get("audio_start") is not None and _ns.get("start_sec") is None:
+                    _ns["start_sec"] = _sc["audio_start"]
+                if _sc.get("audio_end") is not None and _ns.get("end_sec") is None:
+                    _ns["end_sec"] = _sc["audio_end"]
+                if _sc.get("duration") is not None and _ns.get("duration_sec") is None:
+                    _ns["duration_sec"] = _sc["duration"]
+                _durs.append(float(_ns.get("duration_sec") or 0.0))
+                _norm_scenes.append(_ns)
+            job["scenes"] = _norm_scenes
+            _vc = job.setdefault("video_config", {})
+            if _img16:
+                _vc.setdefault("scene_images_16x9", _img16)
+            if _img9:
+                _vc.setdefault("scene_images_9x16", _img9)
+            if any(d > 0 for d in _durs):
+                _vc.setdefault("scene_durations", _durs)
+        print(f"[HANDOVER_V3_ADAPTER] Normalized ky={job.get('ky')} purpose={job.get('purpose_code')} bgm={job.get('bgm_id')} scenes={len(job.get('scenes') or [])}", flush=True)
     dry_run_folder = str(args.dry_run_folder_id or job.get("dry_run_output_folder_id") or "").strip()
     is_dry_run = bool(args.dry_run or job.get("dry_run") or dry_run_folder)
     if is_dry_run and not dry_run_folder:
