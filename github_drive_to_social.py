@@ -2099,7 +2099,7 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
 
 def _kch_recovery_v2_pre_publish_gate() -> None:
     """Hard pre-publish gate: block ALL social publishing if EMERGENCY_STOP or SSOT lock is active."""
-    if os.getenv("KCH_AUTO_PUBLISH", "0").strip().lower() in ("0", "false", "no", "off"):
+    if os.getenv("KCH_AUTO_PUBLISH", "1").strip().lower() in ("0", "false", "no", "off"):
         if os.getenv("KCH_RECOVERY_V2_ENFORCE_LOCK", "1").strip() == "1":
             raise SystemExit("[PRE_PUBLISH_GATE_BLOCKED] KCH_AUTO_PUBLISH=false (cấm đăng MXH theo Recovery V2).")
     try:

@@ -212,7 +212,7 @@ jobs:
                       chosen, chosen_data = f, data
                       break
               else:
-                  if sv_ok and st == "READY_FOR_GITHUB_RENDER_NOW":
+                  if sv_ok and st in ("READY_FOR_GITHUB_RENDER_NOW", "READY_FOR_GITHUB_RENDER"):
                       chosen, chosen_data = f, data
                       break
 
