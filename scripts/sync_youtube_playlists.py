@@ -26,6 +26,22 @@ TARGET_KARAOKE_TITLE = "Karaoke Thánh Ca K'Ho — KONCAUHE"
 MERGE_SOURCE_KEYS = {"karaoke thanh ca", "karaoke thanh ca k ho", "karaoke thanh ca k ho jongro yang", "jongro yang ca tung chua tap 3", "jong ro yang ca tung chua tap 3", "jongro yang ca tung chua tap 4", "jongro yang tap 3", "jongro yang tap 4"}
 
 PLAYLIST_SPEC = {
+    "Hòa Tấu Nhạc Cụ Tây Nguyên": {
+        "aliases": [
+            "hoa tau nhac cu tay nguyen",
+            "hoa tau nhac cu tay nguyen khong loi koncauhe",
+            "hoa tau nhac cu tay nguyen khong loi",
+            "nhac khong loi hoa tau tay nguyen",
+            "nhac khong loi koncauhe",
+        ],
+        "desc": (
+            "Tuyển tập các bản Hòa Tấu Nhạc Cụ Tây Nguyên Không Lời độc bản (đàn T'rưng, sáo trúc, "
+            "đàn đá, cồng chiêng, trống Hơgơr) giúp quý khán thính giả lắng đọng tâm hồn, tĩnh tâm và cầu nguyện mỗi ngày.\n\n"
+            "Đăng ký kênh, bật chuông thông báo và theo dõi kho tư liệu tại https://koncauhe.info.vn\n\n"
+            + CLOSING_BLESSING
+            + "\n\n#NhacKhongLoi #HoaTauTayNguyen #NhacCuTayNguyen #KonCauHe #TayNguyen"
+        ),
+    },
     "Karaoke Thánh Ca K'Ho — KONCAUHE": {
         "aliases": [
             "jongro yang ca tung chua tap 3",
