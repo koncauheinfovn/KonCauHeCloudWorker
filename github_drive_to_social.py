@@ -1398,6 +1398,14 @@ _KCH_BOOK_CATALOG = {
 }
 
 
+try:
+    import subprocess as _kch_sub_pl, sys as _kch_sys_pl
+    if not os.environ.get("KCH_SKIP_PL_CONSOLIDATE"):
+        _kch_sub_pl.run([_kch_sys_pl.executable, "scripts/consolidate_render_now_playlists.py"], check=False)
+except Exception as _kch_pl_e:
+    print("[CONSOLIDATE-PL-HOOK-WARN]", _kch_pl_e)
+
+
 def _kch_norm_key(text: str) -> str:
     s = unicodedata.normalize("NFD", str(text or ""))
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
