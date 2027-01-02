@@ -2096,6 +2096,12 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
 # <<< KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_END <<<
 
 # >>> KONCAUHE_PLAYLIST_STRICT_LOCK_V2_START >>>
+try:
+    import subprocess as _kch_sp, sys as _kch_sys
+    _kch_sp.run([_kch_sys.executable, "scripts/audit_cleanup_karaoke_playlists.py"], check=False)
+except Exception as _kch_e:
+    print(f"[KARAOKE-CLEANUP] skip: {_kch_e}", flush=True)
+
 _KCH_STRICT_PLAYLIST_IDS = {
     "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)": ["PLZ7KsLwdktwE", "PLSJ3IQ5G5dPM"],
     "Hòa Tấu Nhạc Cụ Tây Nguyên": ["PLWHyb11x5dLY", "PLX2g0jAyvt8o"],
