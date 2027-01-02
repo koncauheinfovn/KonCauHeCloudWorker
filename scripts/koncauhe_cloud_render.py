@@ -248,7 +248,11 @@ def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
         if status in ("COMPLETED", "DONE", "PUBLISHED", "ARCHIVED", "FAILED_PERMANENT", "SUPERSEDED"):
             continue
         ep = data.get("episode") if isinstance(data.get("episode"), dict) else {}
-        ky = int(ep.get("number") or data.get("episode_number") or data.get("ky") or 0)
+        raw_ky = ep.get("number") or data.get("episode_number") or data.get("ky") or 0
+        try:
+            ky = int(raw_ky)
+        except (ValueError, TypeError):
+            ky = 0
         if target_ky > 0 and ky != target_ky:
             continue
         prio = 0 if status == "READY_FOR_GITHUB_RENDER_NOW" else 1
