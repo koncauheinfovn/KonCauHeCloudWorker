@@ -2288,5 +2288,5 @@ def _kch_recovery_v2_pre_publish_gate() -> None:
 
 if __name__ == "__main__":
     _kch_recovery_v2_pre_publish_gate()
-    _kch_fix_ky33_playlist_placement()
+    # [DISABLED 2027-01-02] One-time Ky 33 playlist fix completed; removed to save YouTube API quota every 15m.
     main()
