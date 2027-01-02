@@ -3,10 +3,26 @@
 KCH_AI_DISCLOSURE_LINE = "🤖 Minh bạch nguồn AI: Video có sử dụng công cụ AI hỗ trợ minh họa hình ảnh, giọng đọc và/hoặc hòa âm theo quy chuẩn KONCAUHE.INFO.VN."
 
 def _kch_with_ai_disclosure(text):
+    import re as _ai_re
     s = "" if text is None else str(text)
-    if "Minh bạch nguồn AI" in s or "containsSyntheticMedia" in s:
-        return s
-    return (s.rstrip() + "\n\n" + KCH_AI_DISCLOSURE_LINE).strip()
+    paras = [p.strip() for p in _ai_re.split(r"\n\s*\n", s) if p.strip()]
+    ai_pat = _ai_re.compile(
+        r"(?i)(?:minh\s*bạch\s*(?:nguồn\s*)?ai|nhãn\s*công\s*bố\s*nội\s*dung\s*ai|công\s*bố\s*nội\s*dung\s*ai|containssyntheticmedia|ai\s*disclosure|công\s*cụ\s*ai\s*hỗ\s*trợ|hỗ\s*trợ\s*của\s*công\s*nghệ\s*ai)"
+    )
+    cleaned = []
+    kept_ai = None
+    for p in paras:
+        if ai_pat.search(p):
+            if kept_ai is None:
+                kept_ai = p
+            continue
+        cleaned.append(p)
+    ai_line = kept_ai or KCH_AI_DISCLOSURE_LINE
+    if cleaned and all(tok.startswith("#") for tok in cleaned[-1].split()):
+        cleaned.insert(-1, ai_line)
+    else:
+        cleaned.append(ai_line)
+    return "\n\n".join(cleaned).strip()
 
 import json
 import os
