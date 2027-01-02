@@ -1,4 +1,4 @@
-name: 3. KONCAUHE 16-Slot Auto Schedule (Song Song — Doc Lap Render Now)
+name: 3. KONCAUHE 4-Slot Auto Schedule (06:30, 11:45, 19:00, 21:30)
 on:
   schedule:
     # 2 khung gio AudioStory (Asia/Ho_Chi_Minh -> UTC): 06:30, 19:00
