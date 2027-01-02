@@ -1242,6 +1242,25 @@ _KCH_CLOSING_BLESSING = (
 )
 
 _KCH_BOOK_CATALOG = {
+    "Lịch sử văn hóa Kòn Cau": {
+        "aliases": [
+            "lich su van hoa kon cau",
+            "render now",
+            "rn koncauhe",
+            "tan van van hoa ban dia",
+            "tan van va van hoa ban dia koncauhe",
+            "chuyen de van hoa than hoc kon cau",
+            "chuyen de van hoa va than hoc kon cau",
+            "suy niem loi chua hanh cac thanh",
+            "podcast binh luan van hoa tay nguyen",
+        ],
+        "desc": (
+            "Tuyển tập chuyên đề Lịch sử, Văn hóa, Ngôn ngữ và Đời sống tinh thần Kòn Cau — Tây Nguyên "
+            "do hệ thống KONCAUHE.INFO.VN biên tập và phát hành.\n\n"
+            + _KCH_CLOSING_BLESSING
+            + "\n\n#LichSuVanHoaKonCau #KonCauHe #KonCauHeInfoVn #VanHoaKHo #TayNguyen"
+        ),
+    },
     "Suy Niệm Lời Chúa & Hạnh Các Thánh": {
         "aliases": [
             "suy niem loi chua hanh cac thanh",
@@ -1397,10 +1416,7 @@ def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
     _stem_title_up = f"{stem} {title}".upper()
     if re.search(r"BOOK\s*0*1\b", _stem_title_up) or re.search(r"(?:^|\b)KCH[\s_]+\d{8}.*BOOK", _stem_title_up):
         return "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)"
-    if str(stem or "").strip().upper().startswith(("RN_", "RN ")) or any(k in combined for k in ("thanh gioan", "le kinh", "suy niem", "hanh cac thanh", "giang le")):
-        return "Suy Niệm Lời Chúa & Hạnh Các Thánh"
-
-    # 1. Karaoke Thanh Ca -> gom theo Tung Tap (mac dinh Tap 3)
+    # 1. Karaoke Thanh Ca -> gom 1 danh sach Karaoke Thanh Ca K'Ho
     if any(k in combined for k in (
         "karaoke", "jongro", "jong ro", "ca tung chua", "thanh ca", "tap3 bai", "tap4 bai"
     )):
@@ -1410,17 +1426,21 @@ def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
     if any(k in combined for k in ("dieu cha ong", "kien toan niem tin", "tieu thuyet")):
         return "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)"
 
-    # 3. Truyen Co K'Ho - Ma - Sre (Yalyau)
-    if any(k in combined for k in ("yalyau", "truyen co", "jonau yau", "huyen thoai", "dournes", "huy trong")):
+    # 3. Render Now & Chuyen De -> GOM 1 DANH SACH DUY NHAT: Lich su van hoa Kon Cau
+    _stem_up = str(stem or "").strip().upper()
+    if (
+        _stem_up.startswith(("RN_", "RN ", "RENDER_NOW", "KONCAUHE_RN_"))
+        or any(k in combined for k in (
+            "render now", "lich su van hoa kon cau", "tan van", "dournes", "cassaigne",
+            "van hoa", "nghien cuu", "than hoc", "chuyen de", "kiut", "k iut",
+            "podcast", "binh luan", "thanh gioan", "le kinh", "suy niem", "hanh cac thanh", "giang le"
+        ))
+    ):
+        return "Lịch sử văn hóa Kòn Cau"
+
+    # 4. Truyen Co K'Ho - Ma - Sre (Yalyau)
+    if any(k in combined for k in ("yalyau", "truyen co", "jonau yau", "huyen thoai", "huy trong")):
         return "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)"
-
-    # 4. Podcast & Binh Luan
-    if any(k in combined for k in ("podcast", "binh luan")):
-        return "Podcast & Bình Luận Văn Hóa Tây Nguyên"
-
-    # 5. Chuyen De Van Hoa & Than Hoc Kon Cau
-    if any(k in combined for k in ("van hoa", "nghien cuu", "than hoc", "chuyen de", "kiut")):
-        return "Chuyên Đề Văn Hóa & Thần Học Kòn Cau"
 
     # 6. Dau sach moi: uu tien trich ten sach tu metadata trong mo ta (Sach / Tac pham / Tuyen tap)
     for pat in (
@@ -1441,7 +1461,7 @@ def _kch_extract_book_name(stem: str, title: str = "", desc: str = "") -> str:
     if len(clean_stem) >= 4:
         return clean_stem[:92]
 
-    return "Chuyên Đề Văn Hóa & Thần Học Kòn Cau"
+    return "Lịch sử văn hóa Kòn Cau"
 
 
 def _kch_build_playlist_meta(book_name: str) -> tuple[str, str]:
