@@ -250,7 +250,7 @@ def load_queue_job(drive, target_ky: int) -> tuple[str, str, dict]:
         ep = data.get("episode") if isinstance(data.get("episode"), dict) else {}
         raw_ky = ep.get("number") or data.get("episode_number") or data.get("ky") or 0
         try:
-            ky = int(raw_ky)
+            ky = int(str(raw_ky))
         except (ValueError, TypeError):
             ky = 0
         if target_ky > 0 and ky != target_ky:
