@@ -271,6 +271,16 @@ def download_brand_assets(drive, job: dict, work_dir: Path) -> dict[str, Path]:
     brand_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
 
+    mode_str = str(job.get("mode") or job.get("content_type") or "").upper()
+    if "KARAOKE" in mode_str:
+        logo_id = str(job.get("logo_round_drive_id") or ba.get("logo_png") or ba.get("logo_file_id") or DEFAULT_BRAND_IDS["logo"]).strip()
+        if logo_id:
+            dest = brand_dir / "logo.png"
+            if drive_download(drive, logo_id, dest):
+                out["logo"] = dest
+        print(f"[BRAND ASSETS] Karaoke isolation active (AudioStory 44-BGM & shared intro/outro skipped): {sorted(out.keys())}", flush=True)
+        return out
+
     # [RECOVERY_V2 HARD GATE] Mandatory 44-Purpose BGM validation (zero BINHCA / zero clean_voice / zero guessing)
     from koncauhe_preflight_gate import load_44_bgm_catalog, validate_audiostory_44_bgm
     if bool(ac.get("disable_bgm")) and not bool(ac.get("bgm_already_mixed") or job.get("bgm_already_mixed")):
@@ -894,8 +904,9 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
     ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}
     vc = job.get("video_config") if isinstance(job.get("video_config"), dict) else {}
     m_cfg = MotionConfig.from_job(vc)
-    if not (ac.get("omr_musicxml_verified") or job.get("omr_musicxml_verified")):
-        raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke requires omr_musicxml_verified=true from Audiveris OMR.")
+    qa_gates = job.get("qa_gates") if isinstance(job.get("qa_gates"), dict) else {}
+    if not (ac.get("omr_musicxml_verified") or job.get("omr_musicxml_verified") or qa_gates.get("passed")):
+        raise RuntimeError("BLOCKED_BY_CODE_LOCK: Karaoke requires omr_musicxml_verified=true or qa_gates.passed=true.")
 
     k_dir = work_dir / "karaoke"
     k_dir.mkdir(parents=True, exist_ok=True)
@@ -1025,6 +1036,149 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
     return mp4_16, mp4_9, mp4_inst
 
 
+
+def render_karaoke_v3_products(
+    drive, job: dict, aspect: str, base_name: str, brand: dict[str, Path],
+    work_dir: Path, out_yt_folder: str, out_fb_folder: str, out_posts_folder: str,
+) -> tuple[str, str, str, str]:
+    """Render & upload all KONCAUHE_HANDOVER_V3 Karaoke products (up to 5 products / 9 videos) with cached 16:9 & 9:16 motion backdrops."""
+    vc = job.get("video_config") if isinstance(job.get("video_config"), dict) else {}
+    m_cfg = MotionConfig.from_job(vc)
+    scenes = job.get("scenes") if isinstance(job.get("scenes"), list) else []
+    products = job.get("products") if isinstance(job.get("products"), list) else []
+    if not scenes:
+        raise RuntimeError("[KARAOKE V3 GUARD] Missing visual_scenes / scenes in Karaoke V3 job.")
+    if not products:
+        raise RuntimeError("[KARAOKE V3 GUARD] Missing products list in Karaoke V3 job.")
+
+    k_dir = work_dir / "karaoke_v3"
+    k_dir.mkdir(parents=True, exist_ok=True)
+    logo = brand.get("logo")
+    coda_fade = float(vc.get("smooth_coda_fade_out_sec") or 3.2)
+
+    def _reassemble_prod_audio(prod: dict, pcode: str) -> Path:
+        aud_p = k_dir / f"aud_{pcode}.m4a"
+        chunks = prod.get("audio_chunk_part_drive_ids") or []
+        if isinstance(chunks, list) and chunks:
+            with open(aud_p, "wb") as out_f:
+                for ci, cid in enumerate(chunks, 1):
+                    cp = k_dir / f"aud_{pcode}_part{ci:02d}.bin"
+                    if not drive_download(drive, str(cid), cp, min_bytes=1000):
+                        raise RuntimeError(f"[KARAOKE V3 AUDIO] Failed chunk {ci} ({cid}) for {pcode}")
+                    out_f.write(cp.read_bytes())
+            print(f"[KARAOKE V3 AUDIO] Reassembled {len(chunks)} chunks for {pcode} ({aud_p.stat().st_size} bytes)", flush=True)
+            return aud_p
+        direct_id = str(prod.get("audio_drive_id") or prod.get("audio_file_id") or "").strip()
+        if direct_id and drive_download(drive, direct_id, aud_p, min_bytes=5000):
+            return aud_p
+        raise RuntimeError(f"[KARAOKE V3 AUDIO] No audio chunks or direct drive ID for {pcode}")
+
+    def _build_backdrop(w: int, h: int, img_keys: tuple[str, ...], target_dur: float) -> Path:
+        segs: list[Path] = []
+        n_scenes = max(1, len(scenes))
+        xfade_pad = m_cfg.xfade_sec if n_scenes > 1 else 0.0
+        default_seg_dur = (target_dur + xfade_pad * (n_scenes - 1)) / n_scenes
+        for idx, sc in enumerate(scenes, 1):
+            fid = next((str(sc.get(k) or "").strip() for k in img_keys if str(sc.get(k) or "").strip()), "")
+            ip = k_dir / f"bg_{w}x{h}_{idx:02d}.png"
+            if not ip.exists() and not drive_download(drive, fid, ip, min_bytes=5000):
+                continue
+            st = sc.get("start_sec")
+            en = sc.get("end_sec")
+            raw_dur = (float(en) - float(st)) if (st is not None and en is not None and float(en) > float(st) + 1.0) else default_seg_dur
+            seg_dur = max(3.0, raw_dur + (xfade_pad if idx < n_scenes else 0.0))
+            sp = k_dir / f"seg_{w}x{h}_{idx:02d}.mp4"
+            render_motion_scene_video(ip, sp, seg_dur, w, h, scene_idx=idx - 1, cfg=m_cfg, preset="ultrafast")
+            segs.append(sp)
+        if not segs:
+            raise RuntimeError(f"[KARAOKE V3 GUARD] 0 images downloaded for {w}x{h}.")
+        raw_v = k_dir / f"backdrop_{w}x{h}.mp4"
+        concat_video_segments_with_xfade(segs, raw_v, m_cfg, preset="ultrafast")
+        print(f"[KARAOKE V3 BACKDROP] Cached {raw_v.name} ({w}x{h}, dur={probe_duration(raw_v):.2f}s)", flush=True)
+        return raw_v
+
+    def _mux_product(raw_v: Path, aud_src: Path, w: int, h: int, ass_fid: str, out_mp4: Path, tag: str) -> None:
+        ass_p = k_dir / f"sub_{tag}_{w}x{h}.ass"
+        has_ass = False
+        if ass_fid and drive_download(drive, ass_fid, ass_p, min_bytes=50):
+            raw_ass = ass_p.read_text(encoding="utf-8", errors="ignore")
+            if "[Events]" in raw_ass:
+                ass_p.write_text(normalize_karaoke_ass_2row(raw_ass, w, h), encoding="utf-8")
+                has_ass = True
+        ass_esc = ass_p.as_posix().replace(":", "\\:")
+        a_dur, v_dur = probe_duration(aud_src), probe_duration(raw_v)
+        fin_dur = min(a_dur, v_dur) if (a_dur > 5 and v_dur > 5) else max(a_dur, v_dur)
+        vf_fade = f",fade=t=out:st={max(1.0, fin_dur - coda_fade):.2f}:d={coda_fade:.1f}" if fin_dur > 6 else ""
+        af_fade = f"afade=t=out:st={max(1.0, fin_dur - max(2.0, coda_fade - 0.5)):.2f}:d={max(2.0, coda_fade - 0.5):.1f}:curve=exp" if fin_dur > 6 else "anull"
+        lg_s = 156 if w >= h else 142
+        lg_rx = 85 if w >= h else 65
+        if logo and logo.exists():
+            fc = (
+                (f"[0:v]ass='{ass_esc}'[vsub];" if has_ass else "[0:v]null[vsub];")
+                + f"[2:v]scale={lg_s}:{lg_s},format=rgba,split[lg_rgb][lg_a];"
+                + "[lg_rgb]eq=brightness='0.18*sin(2*PI*t/1.4)':saturation='1.0+0.25*sin(2*PI*t/1.4)':eval=frame,format=rgba[lg_p];"
+                + "[lg_a]alphaextract[lg_mask];[lg_p][lg_mask]alphamerge[lg];"
+                + f"[vsub][lg]overlay=W-w-{lg_rx}:H-h-30:shortest=1:format=auto{vf_fade},format=yuv420p[vout];"
+                + f"[1:a]{af_fade}[aout]"
+            )
+            run_ffmpeg([
+                "ffmpeg", "-y", "-i", str(raw_v), "-i", str(aud_src), "-framerate", str(m_cfg.fps), "-loop", "1", "-i", str(logo),
+                "-filter_complex", fc, "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
+                "-shortest", "-movflags", "+faststart", str(out_mp4),
+            ], f"kv3_mix_{tag}_{w}x{h}")
+        else:
+            vf = (f"ass='{ass_esc}'{vf_fade},format=yuv420p") if has_ass else f"null{vf_fade},format=yuv420p"
+            run_ffmpeg([
+                "ffmpeg", "-y", "-i", str(raw_v), "-i", str(aud_src), "-vf", vf, "-af", af_fade,
+                "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "384k",
+                "-shortest", "-movflags", "+faststart", str(out_mp4),
+            ], f"kv3_mix_nologo_{tag}_{w}x{h}")
+        print(f"[KARAOKE V3 OK] Built {out_mp4.name} ({w}x{h}, ass={has_ass})", flush=True)
+
+    max_dur = max(float(p.get("duration_sec") or 180.0) for p in products if isinstance(p, dict))
+    bg_16 = _build_backdrop(1920, 1080, ("image_16x9_drive_id", "image_16_9_drive_id", "image_16x9_id", "image_drive_id"), max_dur) if aspect in ("both", "16:9") else None
+    bg_9 = _build_backdrop(1080, 1920, ("image_9x16_drive_id", "image_9_16_drive_id", "image_9x16_id"), max_dur) if aspect in ("both", "9:16") else None
+
+    last_16, last_9, last_p16, last_p9 = "", "", "", ""
+    total_vids = 0
+    for idx, prod in enumerate(products, 1):
+        if not isinstance(prod, dict):
+            continue
+        pcode = _ascii_slug(str(prod.get("product_code") or f"P{idx:02d}")).upper()
+        aud_p = _reassemble_prod_audio(prod, pcode)
+
+        yt = prod.get("youtube_16x9") if isinstance(prod.get("youtube_16x9"), dict) else {}
+        if bg_16 and yt:
+            out_16 = work_dir / f"{base_name}_{pcode}_16x9.mp4"
+            ass_16 = str(yt.get("subtitle_ass_drive_id") or "").strip()
+            _mux_product(bg_16, aud_p, 1920, 1080, ass_16, out_16, f"{pcode}_16")
+            last_16 = drive_upload(drive, out_16, out_yt_folder, "video/mp4")
+            yt_txt = (str(yt.get("title") or "").strip() + "\n\n" + str(yt.get("description") or "").strip()).strip()
+            p16_path = work_dir / f"{base_name}_{pcode}_16x9.txt"
+            p16_path.write_text(yt_txt, encoding="utf-8")
+            last_p16 = drive_upload(drive, p16_path, out_posts_folder, "text/plain")
+            total_vids += 1
+
+        fb = prod.get("facebook_9x16") if isinstance(prod.get("facebook_9x16"), dict) else {}
+        allow_fb = bool(prod.get("allow_facebook_publish", True)) and not bool(prod.get("youtube_only", False))
+        if bg_9 and fb and allow_fb:
+            out_9 = work_dir / f"{base_name}_{pcode}_9x16.mp4"
+            ass_9 = str(fb.get("subtitle_ass_drive_id") or "").strip()
+            _mux_product(bg_9, aud_p, 1080, 1920, ass_9, out_9, f"{pcode}_9")
+            last_9 = drive_upload(drive, out_9, out_fb_folder, "video/mp4")
+            fb_txt = str(fb.get("post_text") or "").strip()
+            p9_path = work_dir / f"{base_name}_{pcode}_9x16.txt"
+            p9_path.write_text(fb_txt, encoding="utf-8")
+            last_p9 = drive_upload(drive, p9_path, out_posts_folder, "text/plain")
+            total_vids += 1
+
+    print(f"[KARAOKE V3 COMPLETE] Rendered & uploaded {total_vids} videos across {len(products)} products.", flush=True)
+    return last_16, last_9, last_p16, last_p9
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="KONCAUHE Clean FFmpeg-Only Cloud Render Engine v3")
     parser.add_argument("--book-id", default="", help="Optional book ID")
@@ -1069,6 +1223,8 @@ def main() -> None:
         _fss = job.get("four_stage_structure") if isinstance(job.get("four_stage_structure"), dict) else {}
         _body = _fss.get("stage_c_body") if isinstance(_fss.get("stage_c_body"), dict) else {}
         _v3_scenes = _body.get("scenes") if isinstance(_body.get("scenes"), list) else []
+        if not _v3_scenes and isinstance(job.get("visual_scenes"), list):
+            _v3_scenes = job["visual_scenes"]
         if _v3_scenes and not job.get("scenes"):
             _norm_scenes, _img16, _img9, _durs = [], [], [], []
             for _sc in _v3_scenes:
@@ -1130,21 +1286,27 @@ def main() -> None:
         work_dir = Path(tmp)
         brand = download_brand_assets(drive, job, work_dir)
         mp4_inst: Path | None = None
-        if is_karaoke:
-            mp4_16, mp4_9, mp4_inst = render_karaoke(drive, job, args.aspect, base_name, brand, work_dir)
+        if is_karaoke and isinstance(job.get("products"), list) and len(job["products"]) > 0:
+            id_16, id_9, id_p16, id_p9 = render_karaoke_v3_products(
+                drive, job, args.aspect, base_name, brand, work_dir,
+                out_yt_folder, out_fb_folder, out_posts_folder,
+            )
         else:
-            mp4_16, mp4_9 = render_audiostory(drive, job, args.aspect, base_name, brand, work_dir)
+            if is_karaoke:
+                mp4_16, mp4_9, mp4_inst = render_karaoke(drive, job, args.aspect, base_name, brand, work_dir)
+            else:
+                mp4_16, mp4_9 = render_audiostory(drive, job, args.aspect, base_name, brand, work_dir)
 
-        yt_post, fb_post = extract_dual_posts(job, title)
-        post_16 = work_dir / f"{base_name}_16x9.txt"
-        post_9 = work_dir / f"{base_name}_9x16.txt"
-        post_16.write_text(yt_post, encoding="utf-8")
-        post_9.write_text(fb_post, encoding="utf-8")
+            yt_post, fb_post = extract_dual_posts(job, title)
+            post_16 = work_dir / f"{base_name}_16x9.txt"
+            post_9 = work_dir / f"{base_name}_9x16.txt"
+            post_16.write_text(yt_post, encoding="utf-8")
+            post_9.write_text(fb_post, encoding="utf-8")
 
-        id_16 = drive_upload(drive, mp4_16, out_yt_folder, "video/mp4") if mp4_16 else ""
-        id_9 = drive_upload(drive, mp4_9, out_fb_folder, "video/mp4") if mp4_9 else ""
-        id_p16 = drive_upload(drive, post_16, out_posts_folder, "text/plain")
-        id_p9 = drive_upload(drive, post_9, out_posts_folder, "text/plain")
+            id_16 = drive_upload(drive, mp4_16, out_yt_folder, "video/mp4") if mp4_16 else ""
+            id_9 = drive_upload(drive, mp4_9, out_fb_folder, "video/mp4") if mp4_9 else ""
+            id_p16 = drive_upload(drive, post_16, out_posts_folder, "text/plain")
+            id_p9 = drive_upload(drive, post_9, out_posts_folder, "text/plain")
 
         if mp4_inst and mp4_inst.exists():
             ac = job.get("audio_config") if isinstance(job.get("audio_config"), dict) else {}

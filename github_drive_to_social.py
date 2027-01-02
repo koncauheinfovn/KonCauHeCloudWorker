@@ -2099,7 +2099,7 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
 _KCH_STRICT_PLAYLIST_IDS = {
     "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)": ["PLZ7KsLwdktwE", "PLSJ3IQ5G5dPM"],
     "Hòa Tấu Nhạc Cụ Tây Nguyên": ["PLWHyb11x5dLY", "PLX2g0jAyvt8o"],
-    "Karaoke Thánh Ca K'Ho — KONCAUHE": ["PLBtGQy0QLOdA"],
+    "Karaoke Thánh Ca K'Ho — KONCAUHE": [],
     "Truyện Cổ K'Ho – Mạ – Srê (Jơnau Yau K'Ho)": ["PLDwgD34rK1vE", "PLMgmkVZriCdM"],
     "Suy Niệm Lời Chúa & Hạnh Các Thánh": ["PLMmM7hOLIQOc", "PLX2fKZT1u9cE"],
     "Chuyên Đề Văn Hóa & Thần Học Kòn Cau": ["PLHNmAEQKrzdI", "PLWDQqJXSx-m8"],
