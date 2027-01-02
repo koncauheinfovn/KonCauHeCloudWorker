@@ -1398,12 +1398,7 @@ _KCH_BOOK_CATALOG = {
 }
 
 
-try:
-    import subprocess as _kch_sub_pl, sys as _kch_sys_pl
-    if not os.environ.get("KCH_SKIP_PL_CONSOLIDATE"):
-        _kch_sub_pl.run([_kch_sys_pl.executable, "scripts/consolidate_render_now_playlists.py"], check=False)
-except Exception as _kch_pl_e:
-    print("[CONSOLIDATE-PL-HOOK-WARN]", _kch_pl_e)
+# [DISABLED 2027-01-02] Import-time consolidate_render_now_playlists hook removed to prevent burning 10k/day YouTube API quota before Karaoke playlist sync & video upload.
 
 
 def _kch_norm_key(text: str) -> str:
@@ -2124,11 +2119,7 @@ if "list_folder" in globals() and "_orig_list_folder_inst_guard" not in globals(
 # <<< KONCAUHE_INSTRUMENTAL_PLAYLIST_DEDUP_V1_END <<<
 
 # >>> KONCAUHE_PLAYLIST_STRICT_LOCK_V2_START >>>
-try:
-    import subprocess as _kch_sp, sys as _kch_sys
-    _kch_sp.run([_kch_sys.executable, "scripts/audit_cleanup_karaoke_playlists.py"], check=False)
-except Exception as _kch_e:
-    print(f"[KARAOKE-CLEANUP] skip: {_kch_e}", flush=True)
+# [DISABLED 2027-01-02] Import-time audit_cleanup_karaoke_playlists hook removed after one-time pre-2027-01-02 cleanup completed.
 
 _KCH_STRICT_PLAYLIST_IDS = {
     "Điều Cha Ông Không Thể Ngờ Tới (Phần I: Kiện Toàn Niềm Tin)": ["PLZ7KsLwdktwE", "PLSJ3IQ5G5dPM"],
