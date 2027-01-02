@@ -729,8 +729,10 @@ def render_audiostory(drive, job: dict, aspect: str, base_name: str, brand: dict
     mp4_9 = (work_dir / f"{base_name}_9x16.mp4") if aspect in ("both", "9:16") else None
 
     if mp4_16:
+        _kch_sync_live_progress(drive, 50, f'Đang ghép video Full HD 16:9 ({base_name})...')
         build_audiostory_video(items_16, mp4_16, 1920, 1080, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg, master_audio_path=master_audio_path)
     if mp4_9:
+        _kch_sync_live_progress(drive, 75, f'Đã xong 16:9 · Đang ghép video dọc 9:16 ({base_name})...')
         build_audiostory_video(items_9, mp4_9, 1080, 1920, brand, scene_dir, use_io, motion_cfg=m_cfg, audio_cfg=a_cfg, master_audio_path=master_audio_path)
     return mp4_16, mp4_9
 
@@ -1011,6 +1013,7 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
     mp4_16 = (work_dir / f"{base_name}_16x9.mp4") if aspect in ("both", "16:9") else None
     mp4_9 = (work_dir / f"{base_name}_9x16.mp4") if aspect in ("both", "9:16") else None
     if mp4_16:
+        _kch_sync_live_progress(drive, 50, f'Đang ghép Karaoke Full HD 16:9 ({base_name})...')
         _build_k(
             1920, 1080,
             ("image_16x9_drive_id", "image_16x9_id", "image_drive_id"),
@@ -1018,6 +1021,7 @@ def render_karaoke(drive, job: dict, aspect: str, base_name: str, brand: dict[st
             audio_p, mp4_16, burn_ass=True,
         )
     if mp4_9:
+        _kch_sync_live_progress(drive, 75, f'Đã xong 16:9 · Đang ghép Karaoke dọc 9:16 ({base_name})...')
         _build_k(
             1080, 1920,
             ("image_9x16_drive_id", "image_9x16_id"),
@@ -1183,6 +1187,63 @@ def render_karaoke_v3_products(
     return last_16, last_9, last_p16, last_p9
 
 
+LIVE_PROGRESS_FILE_ID = "1wHRzr6lgzHl6MMRcErWeBanHfnAUhJqX"
+
+
+def _kch_sync_live_progress(drive, github_pct: int, stage_text: str, detail_text: str = "", mxh_pct: int = 0) -> None:
+    """Real-time sync of Step 8 render progress into LIVE_PIPELINE_PROGRESS.json for Ubuntu UI."""
+    try:
+        import io as _io
+        from datetime import timedelta as _td
+        from googleapiclient.http import MediaIoBaseUpload as _MediaUpload
+        raw = drive.files().get_media(fileId=LIVE_PROGRESS_FILE_ID).execute()
+        prog = json.loads(raw.decode("utf-8"))
+        if not isinstance(prog, dict):
+            return
+        now_vn = (datetime.now(timezone.utc) + _td(hours=7)).strftime("%Y-%m-%d %H:%M:%S +07:00")
+        now_ts = time.time()
+        gh_p = max(0, min(100, int(github_pct)))
+        mx_p = max(0, min(100, int(mxh_pct)))
+        overall = int(round((100 + 100 + gh_p + mx_p) / 4.0))
+        run_id = str(os.environ.get("GITHUB_RUN_ID") or "").strip()
+        prog["active"] = True
+        prog["status"] = "RUNNING"
+        prog["stage"] = stage_text
+        prog["updated_at_vn"] = now_vn
+        prog["gemini_percent"] = 100
+        prog["drive_percent"] = 100
+        prog["github_percent"] = gh_p
+        prog["mxh_percent"] = mx_p
+        prog["overall_percent"] = overall
+        prog["percent"] = overall
+        stages = prog.setdefault("stages", {})
+        gh_st = stages.setdefault("github", {"label": "GITHUB ACTIONS"})
+        gh_st["state"] = "COMPLETED" if gh_p >= 100 else "RUNNING"
+        gh_st["percent"] = gh_p
+        gh_st["detail"] = detail_text or stage_text
+        mx_st = stages.setdefault("mxh", {"label": "MXH"})
+        if mx_p > 0:
+            mx_st["state"] = "COMPLETED" if mx_p >= 100 else "RUNNING"
+            mx_st["percent"] = mx_p
+        pj = prog.get("parallel_jobs")
+        if isinstance(pj, dict) and run_id and run_id in pj and isinstance(pj[run_id], dict):
+            pj[run_id]["stage"] = stage_text
+            pj[run_id]["overall_percent"] = overall
+            pj[run_id]["percent"] = overall
+            pj[run_id]["github_percent"] = gh_p
+            pj[run_id]["mxh_percent"] = mx_p
+            pj[run_id]["updated_at_vn"] = now_vn
+            pj[run_id]["updated_at_ts"] = now_ts
+        buf = _io.BytesIO(json.dumps(prog, ensure_ascii=False, indent=2).encode("utf-8"))
+        drive.files().update(
+            fileId=LIVE_PROGRESS_FILE_ID,
+            media_body=_MediaUpload(buf, mimetype="application/json", resumable=False),
+        ).execute()
+        print(f"[LIVE-PROGRESS] GitHub={gh_p}% | MXH={mx_p}% | Total={overall}% | {stage_text}", flush=True)
+    except Exception as _exc:
+        print(f"[LIVE-PROGRESS WARN] {_exc}", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="KONCAUHE Clean FFmpeg-Only Cloud Render Engine v3")
     parser.add_argument("--book-id", default="", help="Optional book ID")
@@ -1285,6 +1346,8 @@ def main() -> None:
     base_name = resolve_base_name(job, q_name, target_ky)
 
     print(f"[KCH-CLEAN-ENGINE-V3] Job={q_name} | mode={'KARAOKE' if is_karaoke else 'AUDIOSTORY'} | ky={target_ky} | base={base_name}", flush=True)
+    if not is_dry_run:
+        _kch_sync_live_progress(drive, 38, f"Đang tải tài nguyên ảnh & âm thanh ({title})...")
 
     with tempfile.TemporaryDirectory(prefix="kch_render_") as tmp:
         work_dir = Path(tmp)
@@ -1307,6 +1370,8 @@ def main() -> None:
             post_16.write_text(yt_post, encoding="utf-8")
             post_9.write_text(fb_post, encoding="utf-8")
 
+            if not is_dry_run:
+                _kch_sync_live_progress(drive, 90, f"Đang tải video 16:9 & 9:16 lên Google Drive ({title})...")
             id_16 = drive_upload(drive, mp4_16, out_yt_folder, "video/mp4") if mp4_16 else ""
             id_9 = drive_upload(drive, mp4_9, out_fb_folder, "video/mp4") if mp4_9 else ""
             id_p16 = drive_upload(drive, post_16, out_posts_folder, "text/plain")
@@ -1351,6 +1416,7 @@ def main() -> None:
         "updated_at": datetime.now(timezone.utc).isoformat(),
     })
     prog_path.write_text(json.dumps(prog, ensure_ascii=False, indent=2), encoding="utf-8")
+    _kch_sync_live_progress(drive, 100, f"Đã render & lưu Drive xong ({title}) · Chuyển sang xuất bản MXH...")
     print(f"DONE Ky {target_ky}: 16x9={id_16} | 9x16={id_9} | post={id_p16},{id_p9}", flush=True)
 
 

@@ -1609,6 +1609,65 @@ def ensure_book_playlist(yt, stem: str, title: str = "", desc: str = "", cache: 
 
 
 
+_KCH_LIVE_PROGRESS_FILE_ID = "1wHRzr6lgzHl6MMRcErWeBanHfnAUhJqX"
+
+
+def _kch_sync_mxh_progress(drive, mxh_pct: int, stage_text: str, yt_done=None, fb_done=None) -> None:
+    """Real-time sync of Step 9 Social Media publishing progress into LIVE_PIPELINE_PROGRESS.json."""
+    try:
+        import io as _io, time as _time
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        from googleapiclient.http import MediaIoBaseUpload as _MediaUpload
+        raw = drive.files().get_media(fileId=_KCH_LIVE_PROGRESS_FILE_ID).execute()
+        prog = json.loads(raw.decode("utf-8"))
+        if not isinstance(prog, dict):
+            return
+        if not prog.get("active") or str(prog.get("status") or "").upper() != "RUNNING":
+            return
+        now_vn = (_dt.now(_tz.utc) + _td(hours=7)).strftime("%Y-%m-%d %H:%M:%S +07:00")
+        now_ts = _time.time()
+        mx_p = max(0, min(100, int(mxh_pct)))
+        overall = int(round((100 + 100 + 100 + mx_p) / 4.0))
+        run_id = str(os.environ.get("GITHUB_RUN_ID") or "").strip()
+        prog["stage"] = stage_text
+        prog["updated_at_vn"] = now_vn
+        prog["gemini_percent"] = 100
+        prog["drive_percent"] = 100
+        prog["github_percent"] = 100
+        prog["mxh_percent"] = mx_p
+        prog["overall_percent"] = overall
+        prog["percent"] = overall
+        stages = prog.setdefault("stages", {})
+        gh_st = stages.setdefault("github", {"label": "GITHUB ACTIONS"})
+        gh_st["state"] = "COMPLETED"
+        gh_st["percent"] = 100
+        mx_st = stages.setdefault("mxh", {"label": "MXH"})
+        mx_st["state"] = "COMPLETED" if mx_p >= 100 else "RUNNING"
+        mx_st["percent"] = mx_p
+        mx_st["detail"] = stage_text
+        if yt_done is not None:
+            mx_st["yt_done"] = bool(yt_done)
+        if fb_done is not None:
+            mx_st["fb_done"] = bool(fb_done)
+        pj = prog.get("parallel_jobs")
+        if isinstance(pj, dict) and run_id and run_id in pj and isinstance(pj[run_id], dict):
+            pj[run_id]["stage"] = stage_text
+            pj[run_id]["overall_percent"] = overall
+            pj[run_id]["percent"] = overall
+            pj[run_id]["github_percent"] = 100
+            pj[run_id]["mxh_percent"] = mx_p
+            pj[run_id]["updated_at_vn"] = now_vn
+            pj[run_id]["updated_at_ts"] = now_ts
+        buf = _io.BytesIO(json.dumps(prog, ensure_ascii=False, indent=2).encode("utf-8"))
+        drive.files().update(
+            fileId=_KCH_LIVE_PROGRESS_FILE_ID,
+            media_body=_MediaUpload(buf, mimetype="application/json", resumable=False),
+        ).execute()
+        log.info("[LIVE-PROGRESS MXH] MXH=%d%% | Total=%d%% | %s", mx_p, overall, stage_text)
+    except Exception as _exc:
+        log.warning("[LIVE-PROGRESS MXH WARN] %s", _exc)
+
+
 def main():
     drive_creds = load_creds("token_drive_sheets.json", "GDRIVE_TOKEN_JSON")
     yt_creds    = load_creds("token_youtube.json", "YOUTUBE_TOKEN_JSON")
@@ -1653,6 +1712,8 @@ def main():
     done_shorts_ids, done_shorts_kys, yt_long_by_ky, shorts_today = get_shorts_tracking(sheets)
     yt_files    = list_folder(drive, FOLDER_YT_16X9)
     fb_files    = list_folder(drive, FOLDER_FB_9X16)
+    if yt_files or fb_files:
+        _kch_sync_mxh_progress(drive, 25, "Đang xuất bản YouTube 16:9 & kiểm tra hàng đợi MXH...")
     thumb_files = list_folder(drive, FOLDER_THUMBS)
     post_files  = list_folder(drive, FOLDER_POSTS)
 
@@ -1833,6 +1894,8 @@ def main():
                     log.info("[KEEP DRIVE 16x9] Giữ lại %s trên Drive vì còn kênh YouTube chưa đăng xong (CH1=%s, CH2=%s).", vf["name"], yt1_done, yt2_done)
 
         # 2. FACEBOOK 9:16 (Độc lập từng Fanpage, không bị YouTube chặn và không chặn YouTube)
+        if fb_files:
+            _kch_sync_mxh_progress(drive, 60, "Đang xuất bản Facebook 9:16 (Kon Cau He & DÀ DỜNG)...")
         for vf in fb_files:
             _vname = str(vf.get("name", ""))
             if _kch_is_blocked_media(_vname):
@@ -1883,6 +1946,7 @@ def main():
 
             if all_fb_ok:
                 _KCH_DEFERRED_TRASH_9X16.append((vf["id"], stem))
+                _kch_sync_mxh_progress(drive, 90, f"Đã xuất bản Facebook 9:16 ({stem}) · Đang hoàn tất đồng bộ...", fb_done=True)
                 update_schedule(sheets, stem, fb_done=True)
 
         # 3. YOUTUBE SHORTS 9:16 (Fail-Closed từng kênh)
@@ -2018,6 +2082,7 @@ def main():
             continue
         _kch_trash_drive_media(drive, _def_fid, _def_stem, reason="fb_9x16_done")
     _KCH_DEFERRED_TRASH_9X16.clear()
+    _kch_sync_mxh_progress(drive, 95, "Đã hoàn tất đẩy MXH · Đang khóa hàng đợi & chốt 100%...")
     log.info("HOÀN TẤT ĐỒNG BỘ GITHUB ACTIONS -> YOUTUBE & FACEBOOK (V3 PER-DEST GUARD).")
 
 
