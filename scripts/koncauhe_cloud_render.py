@@ -1244,10 +1244,30 @@ def _kch_sync_live_progress(drive, github_pct: int, stage_text: str, detail_text
         print(f"[LIVE-PROGRESS WARN] {_exc}", flush=True)
 
 
+def _safe_parse_ky(val, fallback: int = 0) -> int:
+    """Auto-Sanitizer: safely coerce int/string/filename into positive Ky integer."""
+    import re as _re
+    if isinstance(val, bool):
+        return fallback
+    if isinstance(val, int):
+        return val
+    s = str(val or "").strip()
+    if not s:
+        return fallback
+    try:
+        return int(s)
+    except Exception:
+        pass
+    m = _re.search(r"(?:ky|kỳ|tap|tập|ep|episode)[^0-9]{0,4}(\d+)", s, _re.IGNORECASE)
+    if not m:
+        m = _re.search(r"(\d+)", s)
+    return int(m.group(1)) if m else fallback
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="KONCAUHE Clean FFmpeg-Only Cloud Render Engine v3")
     parser.add_argument("--book-id", default="", help="Optional book ID")
-    parser.add_argument("--ky", type=int, default=0, help="Target Ky number (0 = auto from queue)")
+    parser.add_argument("--ky", type=_safe_parse_ky, default=0, help="Target Ky number (0 = auto from queue)")
     parser.add_argument("--aspect", default="both", choices=("both", "16:9", "9:16"))
     parser.add_argument("--dry-run", action="store_true", help="Isolate output to dry-run folder; never touch production folders or progress.json")
     parser.add_argument("--dry-run-folder-id", default="", help="Google Drive folder ID for isolated dry-run output")
@@ -1258,11 +1278,17 @@ def main() -> None:
     if "HANDOVER_V3" in str(job.get("schema_version") or "").upper() or isinstance(job.get("four_stage_structure"), dict):
         import re as _re
         _ct = str(job.get("content_type") or job.get("mode") or "AUDIOSTORY").upper()
-        if not job.get("ky") and not job.get("episode_number"):
-            _m = _re.search(r"(\d+)", str(job.get("episode_code") or q_name or ""))
-            if _m:
-                job["ky"] = int(_m.group(1))
-                job["episode_number"] = int(_m.group(1))
+        _norm_ky = (
+            _safe_parse_ky(job.get("ky"), 0)
+            or _safe_parse_ky(job.get("episode_number"), 0)
+            or _safe_parse_ky(job.get("episode_code"), 0)
+            or _safe_parse_ky(job.get("episode_title") or job.get("title"), 0)
+            or _safe_parse_ky(q_name, 0)
+            or _safe_parse_ky(args.ky, 0)
+        )
+        if _norm_ky > 0:
+            job["ky"] = _norm_ky
+            job["episode_number"] = _norm_ky
         if not job.get("title") and job.get("episode_title"):
             job["title"] = str(job.get("episode_title"))
         _ac = job.setdefault("audio_config", {})
@@ -1332,14 +1358,51 @@ def main() -> None:
     out_yt_folder = dry_run_folder if is_dry_run else YT_FOLDER_ID
     out_fb_folder = dry_run_folder if is_dry_run else FB_FOLDER_ID
     out_posts_folder = dry_run_folder if is_dry_run else POSTS_FOLDER_ID
-    # [RECOVERY_V2 PRE-RENDER PREFLIGHT GATE]
+    # [RECOVERY_V2 PRE-RENDER PREFLIGHT GATE + AUTO-SANITIZER SELF-HEAL]
     from koncauhe_preflight_gate import run_preflight_gate as _kch_run_preflight
     _pf_ok, _pf_errs, _ = _kch_run_preflight(job, stage="pre_render")
+    if not _pf_ok:
+        _heal_ky = (
+            _safe_parse_ky(job.get("ky"), 0)
+            or _safe_parse_ky(job.get("episode_number"), 0)
+            or _safe_parse_ky(q_name, 0)
+            or _safe_parse_ky(args.ky, 0)
+        )
+        _sp_heal = job.get("social_posts")
+        if _heal_ky > 0 and isinstance(_sp_heal, dict):
+            _healed_any = False
+            _next_ky = _heal_ky + 1
+            for _pk in ("youtube_post", "youtube_description", "facebook_post", "facebook_description"):
+                _txt = str(_sp_heal.get(_pk) or "").strip()
+                if not _txt:
+                    continue
+                _lines = _txt.splitlines()
+                if _lines and f"Kỳ {_heal_ky}" not in _lines[0] and f"Kỳ {_heal_ky:02d}" not in _lines[0]:
+                    _lines[0] = f"Kỳ {_heal_ky} | " + _lines[0]
+                    _healed_any = True
+                _joined = "\n".join(_lines)
+                if f"Kỳ {_next_ky}" not in _joined and f"Kỳ {_next_ky:02d}" not in _joined:
+                    _teaser = f"✨ Mời quý khán thính giả đón chờ Kỳ {_next_ky} kế tiếp trên KONCAUHE!"
+                    if "📌 " in _joined:
+                        _joined = _joined.replace("📌 ", _teaser + "\n\n📌 ", 1)
+                    else:
+                        _joined = _joined + "\n\n" + _teaser
+                    _healed_any = True
+                _sp_heal[_pk] = _joined
+            if _healed_any:
+                print(f"[AUTO-HEAL PREFLIGHT] Normalized Kỳ {_heal_ky} / Kỳ {_next_ky} metadata, re-verifying Preflight Gate...", flush=True)
+                _pf_ok, _pf_errs, _ = _kch_run_preflight(job, stage="pre_render")
     if not _pf_ok:
         raise RuntimeError("[PREFLIGHT-GATE HARD BLOCK] " + " | ".join(map(str, _pf_errs)))
     print("[PREFLIGHT-GATE PASS] Pre-render gate verified.", flush=True)
     ep = job.get("episode") if isinstance(job.get("episode"), dict) else {}
-    target_ky = int(ep.get("number") or job.get("episode_number") or job.get("ky") or args.ky or 0)
+    target_ky = (
+        _safe_parse_ky(ep.get("number"), 0)
+        or _safe_parse_ky(job.get("episode_number"), 0)
+        or _safe_parse_ky(job.get("ky"), 0)
+        or _safe_parse_ky(args.ky, 0)
+        or _safe_parse_ky(q_name, 0)
+    )
     mode_str = str(job.get("mode") or job.get("content_type") or q_name).upper()
     is_karaoke = "KARAOKE" in mode_str
     title = sanitize_display_title(str(job.get("title") or job.get("song_title_original") or ep.get("full_title") or ep.get("chapter_title") or q_name))
